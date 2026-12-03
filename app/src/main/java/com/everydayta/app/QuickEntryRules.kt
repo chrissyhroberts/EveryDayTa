@@ -12,12 +12,12 @@ object QuickEntryRules {
         if (group != null && slot != null) {
             val eligible = groupNotificationTrackerIds(group, slot, groups, trackers, today, scores)
             return slot.trackerIds.distinct().mapNotNull { id ->
-                trackers.firstOrNull { it.id == id && id in eligible }
+            trackers.firstOrNull { it.id == id && id in eligible && it.selectionMode == SelectionMode.ONE }
             }
         }
         if (group != null || slot != null) return emptyList()
         val covered = coveredIndividualTrackerIds(groups)
-        return trackers.filter { it.id == individualId &&
+        return trackers.filter { it.id == individualId && it.selectionMode == SelectionMode.ONE &&
             individualReminderAllowed(it, it.id in covered) && dueAndMissing(it, today, scores) }
     }
 
@@ -28,10 +28,10 @@ object QuickEntryRules {
         val index = when (tracker.scaleType) {
             ScaleSemantics.ZERO_TO_TEN -> response.toIntOrNull()?.plus(1)
             else -> {
-                val matchingLabels = tracker.labels.withIndex().filter {
-                    it.value.equals(response, ignoreCase = true)
+                val matchingLabels = tracker.labels.indices.filter {
+                    tracker.itemNameAt(it).equals(response, ignoreCase = true)
                 }
-                if (matchingLabels.size == 1) matchingLabels.single().index + 1
+                if (matchingLabels.size == 1) matchingLabels.single() + 1
                 else response.toIntOrNull()
             }
         }
@@ -41,5 +41,5 @@ object QuickEntryRules {
     /** Notification actions use internal indices, so zero-to-ten index 1 displays as 0. */
     fun display(tracker: Tracker, index: Int): String =
         if (tracker.scaleType == ScaleSemantics.ZERO_TO_TEN) (index - 1).toString()
-        else tracker.labels[index - 1]
+        else tracker.itemNameAt(index - 1)
 }

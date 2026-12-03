@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.Path
 import android.os.Bundle
 import android.content.res.Configuration
 import java.time.LocalDate
@@ -23,7 +24,10 @@ object WidgetArtwork {
     private val months = arrayOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
     fun render(context: Context, tracker: Tracker?, entries: Map<LocalDate, Int>,
-               year: Int, layout: Int, options: Bundle): Bitmap {
+               year: Int, layout: Int, options: Bundle,
+               course: FixedCourse? = null,
+               doseRecords: Map<OccurrenceKey, DoseRecord> = emptyMap(),
+               dailyScores: Map<OccurrenceKey,Int> = emptyMap()): Bitmap {
         // Values are dp for the *entire* widget. Subtract the same paddings/header
         // that widget.xml uses so our image keeps the correct physical aspect ratio.
         // Android reports portrait (min width, MAX height) and landscape
@@ -48,8 +52,21 @@ object WidgetArtwork {
         val canvas = Canvas(image)
         canvas.drawColor(Color.TRANSPARENT)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        val colorFor: (LocalDate) -> Int = { day ->
-            if (tracker == null) GREY else Palettes.color(tracker, entries[day] ?: 0)
+        val colorFor: (LocalDate) -> List<Int> = { day ->
+            if (course != null) course.eventsOn(day).map { event ->
+                when (doseRecords[OccurrenceKey(day, event.slot)]?.status) {
+                    DoseStatus.TAKEN -> 0xff238767.toInt()
+                    DoseStatus.NOT_TAKEN -> 0xffc85f62.toInt()
+                    DoseStatus.SKIPPED -> 0xffbd8c40.toInt()
+                    null -> 0xffb9c8cc.toInt()
+                }
+            }
+            else if (tracker?.hasMultipleDailyTimes() == true &&
+                (tracker.dueOn(day) || tracker.timesOn(day).indices.any { dailyScores.containsKey(OccurrenceKey(day,it)) })) {
+                tracker.timesOn(day).indices.map { slot -> Palettes.color(tracker,
+                    dailyScores[OccurrenceKey(day,slot)] ?: 0) }
+            } else if (tracker?.hasMultipleDailyTimes() == true) emptyList()
+            else listOf(if (tracker == null) GREY else Palettes.color(tracker, entries[day] ?: 0))
         }
         when (layout) {
             1 -> renderBlock(canvas, width.toFloat(), height.toFloat(), year, colorFor, paint)
@@ -59,18 +76,135 @@ object WidgetArtwork {
         return image
     }
 
+    /** A full-size, Monday-first single-month widget; shares year-widget cell geometry. */
+    fun renderMonth(context: Context, tracker: Tracker?, entries: Map<LocalDate, Int>,
+                    month: YearMonth, options: Bundle,
+                    course: FixedCourse? = null,
+                    doseRecords: Map<OccurrenceKey, DoseRecord> = emptyMap(),
+                    dailyScores: Map<OccurrenceKey, Int> = emptyMap()): Bitmap {
+        val portrait = context.resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE
+        val (widgetW, widgetH) = WidgetLayoutRules.hostDimensions(
+            options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250),
+            options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 150),
+            options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, 0),
+            options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0), portrait)
+        val scale = min(1.8f, context.resources.displayMetrics.density)
+        val width = ((widgetW - 28).coerceAtLeast(90) * scale).toInt().coerceIn(130, 1000)
+        val height = ((widgetH - 48).coerceAtLeast(38) * scale).toInt().coerceIn(72, 1250)
+        val image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(image)
+        canvas.drawColor(Color.TRANSPARENT)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val topHeader = min(24f, max(13f, height * .17f))
+        val rows = MonthWidgetRules.rowCount(month)
+        val square = min(width / 7f, (height - topHeader) / rows)
+        val left = (width - 7 * square) / 2f
+        val top = topHeader + (height - topHeader - rows * square) / 2f
+        paint.textAlign = Paint.Align.CENTER
+        paint.color = MUTED
+        paint.textSize = min(16f, max(8f, topHeader * .65f))
+        for ((index, label) in arrayOf("M", "T", "W", "T", "F", "S", "S").withIndex()) {
+            canvas.drawText(label, left + (index + .5f) * square, topHeader * .77f, paint)
+        }
+        paint.textAlign = Paint.Align.LEFT
+        val firstOffset = month.atDay(1).dayOfWeek.value - 1
+        for (dayNumber in 1..month.lengthOfMonth()) {
+            val date = month.atDay(dayNumber)
+            val position = firstOffset + dayNumber - 1
+            val x = left + position % 7 * square
+            val y = top + position / 7 * square
+            val colors: List<Int> = when {
+                course != null -> course.eventsOn(date).map { event ->
+                    when (doseRecords[OccurrenceKey(date, event.slot)]?.status) {
+                        DoseStatus.TAKEN -> 0xff238767.toInt()
+                        DoseStatus.NOT_TAKEN -> 0xffc85f62.toInt()
+                        DoseStatus.SKIPPED -> 0xffbd8c40.toInt()
+                        null -> 0xffb9c8cc.toInt()
+                    }
+                }
+                tracker?.hasMultipleDailyTimes() == true &&
+                    (tracker.dueOn(date) || tracker.timesOn(date).indices.any {
+                        dailyScores.containsKey(OccurrenceKey(date, it))
+                    }) -> tracker.timesOn(date).indices.map { slot ->
+                        Palettes.color(tracker, dailyScores[OccurrenceKey(date, slot)] ?: 0)
+                    }
+                tracker?.hasMultipleDailyTimes() == true -> emptyList()
+                tracker != null -> listOf(Palettes.color(tracker, entries[date] ?: 0))
+                else -> emptyList()
+            }
+            cell(canvas, x, y, square, square, colors, paint)
+            if (date == LocalDate.now()) {
+                paint.color = TEAL
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = max(1f, square * .055f)
+                canvas.drawRoundRect(RectF(x + 1, y + 1, x + square - 1, y + square - 1),
+                    min(3f, square * .13f), min(3f, square * .13f), paint)
+                paint.style = Paint.Style.FILL
+            }
+            // Place the day number over the cell; a light backing preserves
+            // legibility across every palette and multi-slot colour combination.
+            val typeSize = min(14f, max(7f, square * .29f))
+            paint.textSize = typeSize
+            paint.isFakeBoldText = true
+            paint.color = 0xeef9fbfa.toInt()
+            val number = dayNumber.toString()
+            val numberWidth = paint.measureText(number)
+            val labelH = typeSize * 1.26f
+            canvas.drawRoundRect(RectF(x + 2f, y + 2f, x + numberWidth + 6f,
+                y + labelH + 2f), 2f, 2f, paint)
+            paint.color = 0xff173f39.toInt()
+            canvas.drawText(number, x + 4f, y + typeSize + 1f, paint)
+            paint.isFakeBoldText = false
+        }
+        return image
+    }
+
+    /** One cell: one fill, two diagonal halves, or up to four quadrant fills.
+     * Three occurrences use a hatched inactive bottom-right quadrant, never a
+     * misleading pending dose. Shapes are shared by all year-widget layouts.
+     */
     private fun cell(canvas: Canvas, x: Float, y: Float, width: Float, height: Float,
-                     color: Int, paint: Paint) {
+                     colors: List<Int>, paint: Paint) {
         val gap = max(1.2f, min(width, height) * 0.11f)
-        val r = min(3.5f, min(width, height) * 0.18f)
-        paint.color = color
-        paint.style = Paint.Style.FILL
-        canvas.drawRoundRect(RectF(x + gap/2, y + gap/2,
-            x + width - gap/2, y + height - gap/2), r, r, paint)
+        val left=x+gap/2; val top=y+gap/2
+        val right=x+width-gap/2;val bottom=y+height-gap/2
+        val cw=(right-left).coerceAtLeast(0f);val ch=(bottom-top).coerceAtLeast(0f)
+        paint.style=Paint.Style.FILL
+        when (colors.size) {
+            0, 1 -> {
+                paint.color=colors.firstOrNull() ?: GREY
+                val radius=min(3.5f,min(cw,ch)*.18f)
+                canvas.drawRoundRect(RectF(left,top,right,bottom),radius,radius,paint)
+            }
+            2 -> {
+                val first=Path().apply {moveTo(left,top);lineTo(right,top);lineTo(left,bottom);close()}
+                val second=Path().apply {moveTo(right,top);lineTo(right,bottom);lineTo(left,bottom);close()}
+                paint.color=colors[0];canvas.drawPath(first,paint)
+                paint.color=colors[1];canvas.drawPath(second,paint)
+                paint.color=Color.WHITE
+                canvas.drawLine(right,top,left,bottom,paint)
+            }
+            3,4 -> {
+                for(i in 0..3) {
+                    paint.color=colors.getOrNull(i) ?: GREY
+                    val xx=left+(if(i%2==0)0f else cw/2)
+                    val yy=top+(if(i<2)0f else ch/2)
+                    canvas.drawRect(xx,yy,xx+cw/2,yy+ch/2,paint)
+                }
+                paint.color=Color.WHITE
+                canvas.drawLine(left+cw/2,top,left+cw/2,bottom,paint)
+                canvas.drawLine(left,top+ch/2,right,top+ch/2,paint)
+                if(colors.size==3) {
+                    paint.color=0xff91a2a5.toInt()
+                    canvas.drawLine(left+cw*.58f,top+ch*.96f,
+                        left+cw*.96f,top+ch*.58f,paint)
+                }
+            }
+        }
     }
 
     private fun renderBlock(canvas: Canvas, w: Float, h: Float, year: Int,
-                            colors: (LocalDate) -> Int, paint: Paint) {
+                            colors: (LocalDate) -> List<Int>, paint: Paint) {
         val jan = LocalDate.of(year, 1, 1)
         val days = jan.lengthOfYear()
         val columns = WidgetLayoutRules.blockColumns(w.toInt(), h.toInt(), days)
@@ -86,7 +220,7 @@ object WidgetArtwork {
     }
 
     private fun renderWeeks(canvas: Canvas, w: Float, h: Float, year: Int,
-                            colors: (LocalDate) -> Int, paint: Paint) {
+                            colors: (LocalDate) -> List<Int>, paint: Paint) {
         val jan = LocalDate.of(year, 1, 1)
         val weeks = WidgetLayoutRules.weekCount(year)
         // Reserve a narrow column for the weekday initials at the left of
@@ -151,7 +285,7 @@ object WidgetArtwork {
      * This avoids shrinking a 3x4 wall calendar into invisible postage stamps.
      */
     private fun renderCompactMonths(canvas: Canvas, w: Float, h: Float, year: Int,
-                                    colors: (LocalDate) -> Int, paint: Paint) {
+                                    colors: (LocalDate) -> List<Int>, paint: Paint) {
         val cols = if (w >= 360f) 12 else 6
         val rows = 12 / cols
         val gutterX = max(2f, w * .003f)
@@ -187,7 +321,7 @@ object WidgetArtwork {
     }
 
     private fun renderMonths(canvas: Canvas, w: Float, h: Float, year: Int,
-                             colors: (LocalDate) -> Int, paint: Paint) {
+                             colors: (LocalDate) -> List<Int>, paint: Paint) {
         if (WidgetLayoutRules.isCompactCalendar(w.toInt(), h.toInt())) {
             renderCompactMonths(canvas, w, h, year, colors, paint)
             return

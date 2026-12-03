@@ -41,6 +41,13 @@ class QuickEntryRulesTest {
         assertNull(QuickEntryRules.parse(t, "6"))
     }
 
+    @Test fun renamedTrackedItemsAreUsedForQuickEntryEverywhere() {
+        val t = tracker(1, listOf("20 mg", "30 mg", "New item 3")).copy(
+            itemNames = listOf("Morning dose", "Evening dose", "Rescue dose"))
+        assertEquals(2, QuickEntryRules.parse(t, "evening dose"))
+        assertEquals("Rescue dose", QuickEntryRules.display(t, 3))
+    }
+
     @Test fun amAndPmOnlyReturnTheirOwnedMissingMembers() {
         val t = (1L..4L).map { tracker(it, ScaleSemantics.doneNotDoneLabels, ScaleSemantics.DONE_NOT_DONE) }
         val g = group(t.map { it.id })
@@ -56,6 +63,12 @@ class QuickEntryRulesTest {
         val g = group(listOf(1L), paused = true)
         assertTrue(QuickEntryRules.pending(g, g.reminderSlots[0], listOf(g), listOf(t), today, emptyMap()).isEmpty())
         assertTrue(QuickEntryRules.pending(null, null, listOf(g), listOf(t), today, emptyMap(), 1L).isEmpty())
+    }
+
+    @Test fun multiSelectTrackersStayOutOfSingleChoiceQuickEntry() {
+        val t = tracker(1L, ScaleSemantics.doneNotDoneLabels, ScaleSemantics.DONE_NOT_DONE)
+            .copy(selectionMode = SelectionMode.MULTIPLE)
+        assertTrue(QuickEntryRules.pending(null, null, emptyList(), listOf(t), today, emptyMap(), 1L).isEmpty())
     }
 
     @Test fun groupOwnershipSuppressesIndividualAndOverlappingGroup() {

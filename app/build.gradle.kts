@@ -8,8 +8,14 @@ plugins {
 android {
     namespace = "com.everydayta.app"
     compileSdk = 35
-    defaultConfig { applicationId = "com.everydayta.app"; minSdk = 26; targetSdk = 35; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"; versionCode = 26; versionName = "1.0.0" }
+    defaultConfig { applicationId = "com.everydayta.app"; minSdk = 26; targetSdk = 35; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"; versionCode = 38; versionName = "1.2.0-beta5" }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+
+    lint {
+        // Compose's produceState analyzer does not recognize assignments after
+        // a suspending withContext load, although each producer assigns value.
+        disable += "ProduceStateDoesNotAssignValue"
+    }
 
     buildFeatures { compose = true }
 }
@@ -31,6 +37,9 @@ dependencies {
     implementation("androidx.core:core:1.15.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation(platform("androidx.compose:compose-bom:2024.12.01"))
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:core:1.6.1")
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

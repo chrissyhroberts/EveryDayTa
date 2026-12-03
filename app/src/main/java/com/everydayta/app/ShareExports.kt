@@ -37,21 +37,92 @@ object ShareExports {
 
     private fun quoteCsv(s: String): String = "\"" + s.replace("\"", "\"\"") + "\""
 
-    /** Only the displayed tracker's observations for the currently selected year. */
-    fun dataset(context: Context, tracker: Tracker, entries: Map<LocalDate, Int>, year: Int): Uri {
-        val sb = StringBuilder("tracker_uuid,tracker,date,score,label,level_index,scale_type\r\n")
-        entries.toSortedMap().forEach { (day, score) ->
-            if (day.year == year) {
-                val label = tracker.labels.getOrNull(score - 1) ?: return@forEach
-                sb.append(listOf(tracker.uuid, tracker.name, day.toString(),
-                    ScaleSemantics.displayScore(tracker.scaleType, score).toString(), label,
-                    score.toString(),tracker.scaleType)
-                    .joinToString(",", transform = ::quoteCsv)).append("\r\n")
-            }
-        }
+    /** Same long-format CSV schema as Settings → Export scores. */
+    fun dataset(context: Context, tracker: Tracker, csv: String, year: Int): Uri {
         val file = shareFile(context, "everydayta-${tracker.uuid}-$year-${System.currentTimeMillis()}.csv")
-        file.writeText(sb.toString(), Charsets.UTF_8)
+        file.writeText(csv, Charsets.UTF_8)
         return uri(context, file)
+    }
+
+    fun courseDataset(context: Context, tracker: Tracker, csv: String): Uri {
+        val file = shareFile(context, "everydayta-course-${tracker.uuid}-${System.currentTimeMillis()}.csv")
+        file.writeText(csv, Charsets.UTF_8)
+        return uri(context, file)
+    }
+
+    fun dailySlotsDataset(context: Context, tracker: Tracker, csv: String): Uri {
+        val file=shareFile(context,"everydayta-daily-times-${tracker.uuid}-${System.currentTimeMillis()}.csv")
+        file.writeText(csv,Charsets.UTF_8)
+        return uri(context,file)
+    }
+
+    fun dailySlotsImage(context:Context,tracker:Tracker,scores:Map<OccurrenceKey,Int>,year:Int,layout:Int):Uri {
+        require(year in 1900..2200 && layout in 0..2)
+        val width=1300;val height=if(layout==2)1500 else 950
+        val output=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888)
+        try {
+            val canvas=Canvas(output);canvas.drawColor(Color.WHITE)
+            val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply{color=TEAL;textSize=53f;isFakeBoldText=true}
+            canvas.drawText(tracker.name.take(65),65f,100f,paint)
+            paint.isFakeBoldText=false;paint.color=SUBDUED;paint.textSize=26f
+            canvas.drawText("$year · ${tracker.recordingTimes().size} daily times · ${listOf("Weeks","Block","Calendar")[layout]}",65f,149f,paint)
+            val options=Bundle().apply {
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,710)
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT,if(layout==2)870 else 580)
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT,if(layout==2)870 else 580)
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH,710)
+            }
+            val image=WidgetArtwork.render(context,tracker,emptyMap(),year,layout,options,dailyScores=scores)
+            try {
+                val target=RectF(50f,190f,width-50f,height-115f)
+                val ratio=min(target.width()/image.width,target.height()/image.height)
+                val dw=image.width*ratio;val dh=image.height*ratio
+                canvas.drawBitmap(image,null,RectF(target.centerX()-dw/2,target.centerY()-dh/2,
+                    target.centerX()+dw/2,target.centerY()+dh/2),paint)
+            } finally {image.recycle()}
+            paint.color=SUBDUED;paint.textSize=22f
+            canvas.drawText("Each segment is independently recorded · EveryDayTa",65f,height-48f,paint)
+            val file=shareFile(context,"everydayta-daily-times-${tracker.uuid}-$year-${System.currentTimeMillis()}.png")
+            file.outputStream().use{out->check(output.compress(Bitmap.CompressFormat.PNG,100,out))}
+            return uri(context,file)
+        } finally {output.recycle()}
+    }
+
+    /** Standalone PNG of a fixed course's segmented year. */
+    fun courseImage(context: Context, tracker: Tracker, plan: FixedCourse,
+                    records: Map<OccurrenceKey, DoseRecord>, year: Int, layout: Int): Uri {
+        require(year in 1900..2200 && layout in 0..2)
+        val width = 1300
+        val height = if (layout == 2) 1500 else 950
+        val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(output)
+            canvas.drawColor(Color.WHITE)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = TEAL; textSize = 53f; isFakeBoldText = true }
+            canvas.drawText(tracker.name.take(65), 65f, 100f, paint)
+            paint.isFakeBoldText = false;paint.color=SUBDUED;paint.textSize=26f
+            canvas.drawText("$year · Fixed course · ${listOf("Weeks","Block","Calendar")[layout]}", 65f, 149f, paint)
+            val options = Bundle().apply {
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 710)
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, if (layout==2) 870 else 580)
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, if (layout==2) 870 else 580)
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, 710)
+            }
+            val image = WidgetArtwork.render(context, tracker, emptyMap(), year,layout,options,plan,records)
+            try {
+                val target = RectF(50f,190f,width-50f,height-115f)
+                val ratio = min(target.width()/image.width,target.height()/image.height)
+                val dw=image.width*ratio;val dh=image.height*ratio
+                canvas.drawBitmap(image,null,RectF(target.centerX()-dw/2,target.centerY()-dh/2,
+                    target.centerX()+dw/2,target.centerY()+dh/2),paint)
+            } finally { image.recycle() }
+            paint.color=SUBDUED;paint.textSize=22f
+            canvas.drawText("Taken · Not taken · Skipped · Unrecorded · Inactive   |   EveryDayTa",
+                65f,height-48f,paint)
+            val file=shareFile(context,"everydayta-course-${tracker.uuid}-$year-${System.currentTimeMillis()}.png")
+            file.outputStream().use { out -> check(output.compress(Bitmap.CompressFormat.PNG,100,out)) }
+            return uri(context,file)
+        } finally { output.recycle() }
     }
 
     /** Render the selected year layout (or drilled-down month) to a legible standalone PNG. */

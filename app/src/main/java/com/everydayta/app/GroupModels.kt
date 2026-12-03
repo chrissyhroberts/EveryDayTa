@@ -14,7 +14,8 @@ data class TrackerGroup(
     val paused: Boolean = false,
     val reminderMessage: String = "",
     val reminderSlots: List<GroupReminderSlot> = emptyList(),
-    val multipleReminders: Boolean = reminderSlots.isNotEmpty()
+    val multipleReminders: Boolean = reminderSlots.isNotEmpty(),
+    val measureIds: List<Long> = emptyList()
 )
 
 /** A stable, separately scheduled reminder for a subset of one group's members.
@@ -29,10 +30,11 @@ data class GroupReminderSlot(
     val minute: Int,
     val enabled: Boolean,
     val trackerIds: List<Long>,
-    val message: String = ""
+    val message: String = "",
+    val measureIds: List<Long> = emptyList()
 )
 
 fun TrackerGroup.effectiveReminderSlots(): List<GroupReminderSlot> =
     if (multipleReminders) reminderSlots else listOf(
-        GroupReminderSlot("legacy", "Check-in", hour, minute, reminder, trackerIds, reminderMessage)
+        GroupReminderSlot("legacy", "Check-in", hour, minute, reminder, trackerIds, reminderMessage, measureIds)
     )

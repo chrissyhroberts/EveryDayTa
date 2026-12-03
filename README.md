@@ -4,7 +4,7 @@
 
 EveryDayTa is a local-first Android app for recording a daily score or check-in for the things that matter to you: symptoms, wellbeing, habits, medication routines, activities, or anything else you choose. It is designed for quick entry and for seeing patterns across a month or an entire year.
 
-> **Version:** 1.0.0 · **Platform:** Android (minimum API 26 / Android 8.0) · **App ID:** `com.everydayta.app`
+> **Version:** 1.2.0-beta5 · **Platform:** Android (minimum API 26 / Android 8.0) · **App ID:** `com.everydayta.app`
 
 ## What you can do
 
@@ -13,6 +13,7 @@ EveryDayTa is a local-first Android app for recording a daily score or check-in 
   - **Five-point Likert** — Very bad, Bad, Neutral, Good, Very good.
   - **0–10** — eleven correctly labelled choices, from 0 to 10.
   - **Custom** — 2–11 configurable levels and labels.
+- **Record multiple named items** for one occurrence, with each selected item retaining its current name across Today, history, calendars, backups and CSV exports. Multi-select trackers use manual entry rather than single-choice notification quick entry.
 - **Check in quickly** from the compact Today screen, or edit permitted dates in a tracker calendar. Delete an accidental score without deleting the tracker.
 - **Visualise each tracker** as a week-aligned year heatmap, continuous year block, or twelve-month wall calendar. Choose whether date numbers are visible.
 - **Use Android home-screen widgets** for individual trackers and for groups of trackers. Individual widgets can move between years; a group widget stacks tracker rows for a month and can move between months. Widget period selections are independent.
@@ -42,14 +43,14 @@ EveryDayTa stores tracker records locally on your Android device. Normal usage d
 
 | Feature | Contains | Important behaviour |
 | --- | --- | --- |
-| **JSON backup** | Trackers, levels, colours, entries, group membership and tracker/group reminder settings | Full restore **replaces** the existing database after validation and confirmation. Save a separate backup first. |
-| **CSV export** | Per-observation rows with tracker UUID, date, displayed score, level index, label and scale type | For analysis and portable records; **not a complete backup** of configuration or empty trackers/groups. |
+| **JSON backup** | Trackers, levels, colours, single- and multi-select observations, group membership and tracker/group reminder settings | Full restore **replaces** the existing database after validation and confirmation. Save a separate backup first. |
+| **CSV export** | One row per single score, selected multi-select item or scheduled course occurrence, with tracker UUID, date, displayed score, level index, label and scale type | For analysis and portable records; **not a complete backup** of configuration or empty trackers/groups. |
 | **CSV import** | Observations, with preview and validation | May add or update observations; inspect the preview for conflicts before confirming. |
 | **Share image** | PNG of the selected tracker and visualisation period | Contains the visual information you choose to share; review before sending it. |
 
 App-wide accessibility preferences are stored locally and are not guaranteed to be included in the JSON backup.
 
-The current backup format is `everydayta-v8`; import compatibility is maintained for earlier supported EveryDayTa and DayGrid backups. Internal score positions are 1-based, but a 0–10 scale displays and exports **0 through 10**, and the CSV includes the internal `level_index` for an unambiguous round trip.
+The current backup format is `everydayta-v12`; import compatibility is maintained for earlier supported EveryDayTa and DayGrid backups. Internal score positions are 1-based, but a 0–10 scale displays and exports **0 through 10**, and the CSV includes the internal `level_index` for an unambiguous round trip. Tracker UUIDs, rather than tracker names, identify CSV import targets, so a renamed tracker can still accept an earlier export.
 
 **Important:** The app is a personal record-keeping tool, not a medication administration verifier or a medical device. A logged medication response records what the user selected; it does not independently establish that medication was taken. Android may delay scheduled reminders because of battery and notification restrictions.
 
@@ -79,11 +80,11 @@ The debug APK is produced at `app/build/outputs/apk/debug/app-debug.apk`. A **pu
 
 ### GitHub release
 
-See [v1.0.0 release notes](RELEASE_NOTES_v1.0.0.md) and [the release guide](RELEASE_GUIDE_v1.0.0.md). A convenience script, `release_v1.0.0.sh`, builds and checks the repository before tagging and publishing a **source-code release**. It does not publish a debug APK.
+See the [1.2.0-beta5 release notes](RELEASE_NOTES_v1.2.0-beta5.md) and [the release guide](RELEASE_GUIDE_v1.2.0-beta5.md). This release publishes source and verification metadata only. It does not publish an APK because no release signing key is stored in or available to the repository.
 
 ## Limitations and testing status
 
-This source has undergone iterative review and standalone logic checks, but its exact v1.0.0 configuration **has not been built or device-tested in this delivery environment**. Build it with Android Studio before tagging. Test notification delivery (including AM/PM group subsets), widget resizing/arrows, backup/restore and CSV import on a real device before distributing it broadly.
+This beta source has undergone iterative review, JVM tests, lint and release-build checks, but it has **not been device-tested in this delivery environment**. Test notification delivery, widget resizing/arrows, backup/restore, multi-select history and CSV import on a real device before distributing it broadly.
 
 ## Project layout
 

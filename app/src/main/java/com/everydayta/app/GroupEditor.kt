@@ -21,6 +21,8 @@ import androidx.compose.ui.unit.dp
 fun GroupEditor(
     existing: TrackerGroup?,
     trackers: List<Tracker>,
+    courses: Map<Long, FixedCourse>,
+    measurements: List<MeasureTracker>,
     onCancel: () -> Unit,
     onSave: (TrackerGroup) -> Unit,
     onDelete: (Long) -> Unit
@@ -29,6 +31,7 @@ fun GroupEditor(
     val identity = existing?.uuid
     var name by remember(identity) { mutableStateOf(existing?.name.orEmpty()) }
     val selected = remember(identity) { mutableStateListOf<Long>().apply { addAll(existing?.trackerIds.orEmpty()) } }
+    val selectedMeasures=remember(identity){mutableStateListOf<Long>().apply{addAll(existing?.measureIds.orEmpty())}}
     var reminder by remember(identity) { mutableStateOf(existing?.reminder ?: true) }
     var paused by remember(identity) { mutableStateOf(existing?.paused ?: false) }
     var reminderMessage by remember(identity) { mutableStateOf(existing?.reminderMessage.orEmpty()) }
@@ -42,18 +45,42 @@ fun GroupEditor(
     var attempted by remember { mutableStateOf(false) }
     val proposed = TrackerGroup(existing?.id ?: 0L, name.trim(), hour, minute,
         reminder, selected.toList(), existing?.uuid ?: "new", paused, reminderMessage.trim(),
-        if (multipleReminders) slots.toList() else emptyList(), multipleReminders)
+        if (multipleReminders) slots.toList() else emptyList(), multipleReminders,selectedMeasures.toList())
+    val repeatableIds = courses.keys + trackers.filter { it.hasMultipleDailyTimes() }.map { it.id }
     val slotError = if (!multipleReminders) null else when {
         slots.isEmpty() -> "Add at least one reminder, or switch to a single reminder"
         slots.size > 12 -> "Maximum 12 reminders"
-        slots.any { it.trackerIds.isEmpty() } -> "Assign at least one tracker to every reminder"
-        slots.flatMap { it.trackerIds }.size != slots.flatMap { it.trackerIds }.distinct().size ->
-            "A tracker can only belong to one reminder within this group"
+        slots.any { it.trackerIds.isEmpty() && it.measureIds.isEmpty() } -> "Assign at least one tracker or measurement to every reminder"
+        slots.flatMap { it.trackerIds }.filter { it !in repeatableIds }.let { it.size != it.distinct().size } ->
+            "Single-time trackers use one reminder; multi-time daily trackers and courses can use several"
         slots.any { it.name.isBlank() || it.name.length > 100 } -> "Each reminder needs a short name"
         else -> null
     }
+    val courseError = selected.firstNotNullOfOrNull { id ->
+        courses[id]?.let { plan ->
+            val missing = uncoveredGroupCourseTimes(plan, proposed, id)
+            if (missing.isEmpty()) null else
+                "${trackers.firstOrNull { it.id == id }?.name ?: "Course"}: add reminder times ${missing.sorted().joinToString()} and select this tracker in each"
+        }
+    }
+    val dailyError = selected.firstNotNullOfOrNull { id ->
+        trackers.firstOrNull { it.id==id && it.hasMultipleDailyTimes() }?.let { t ->
+            val missing=uncoveredGroupDailyTimes(t,proposed)
+            if(missing.isEmpty()) null else "${t.name}: add reminder times ${missing.sorted().joinToString()} and select this tracker in each"
+        }
+    }
+    val measureError=selectedMeasures.firstNotNullOfOrNull { id ->
+        measurements.firstOrNull {it.id==id && it.scheduled}?.let { def ->
+            val missing=def.dailyTimes.filterNot { time ->
+                proposed.effectiveReminderSlots().any { slot -> id in slot.measureIds &&
+                    slot.hour==time.hour && slot.minute==time.minute }
+            }
+            if(missing.isEmpty())null else "${def.name}: assign every scheduled time (${missing.joinToString()}) to a group reminder"
+        }
+    }
     val valid = name.trim().isNotEmpty() && name.trim().length <= 200 &&
-        selected.isNotEmpty() && slotError == null
+        (selected.isNotEmpty() || selectedMeasures.isNotEmpty()) &&
+        slotError == null && courseError == null && dailyError == null && measureError == null
 
     Column(Modifier.fillMaxSize()) {
         LazyColumn(
@@ -87,7 +114,7 @@ fun GroupEditor(
                 Text("TRACKERS  ·  ${selected.size} SELECTED", color = DayStyle.subdued,
                     style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
             }
-            if (trackers.isEmpty()) {
+            if (trackers.isEmpty() && measurements.isEmpty()) {
                 item {
                     Text("Create a tracker first, then come back to add it to this group.",
                         color = DayStyle.subdued)
@@ -132,6 +159,29 @@ fun GroupEditor(
                 }
             }
             item {
+                Text("MEASUREMENTS · ${selectedMeasures.size} SELECTED",color=DayStyle.subdued,
+                    style=MaterialTheme.typography.labelMedium,fontWeight=FontWeight.SemiBold)
+                Text("Scheduled measurements can join group reminders. Their individual alarms are suppressed while grouped.",
+                    style=MaterialTheme.typography.bodySmall,color=DayStyle.subdued)
+            }
+            items(measurements,key={"measure_${it.uuid}"}) { measure ->
+                val checked=measure.id in selectedMeasures
+                Row(verticalAlignment=Alignment.CenterVertically,
+                    modifier=Modifier.fillMaxWidth().clickable {
+                        if(checked){selectedMeasures.remove(measure.id);slots.indices.forEach { i ->
+                            slots[i]=slots[i].copy(measureIds=slots[i].measureIds-measure.id)
+                        }} else selectedMeasures.add(measure.id)
+                    }) {
+                    Checkbox(checked=checked,onCheckedChange={ yes ->
+                        if(yes){if(measure.id !in selectedMeasures)selectedMeasures.add(measure.id)}
+                        else {selectedMeasures.remove(measure.id);slots.indices.forEach {i ->
+                            slots[i]=slots[i].copy(measureIds=slots[i].measureIds-measure.id)
+                        }}
+                    })
+                    Text(measure.name,modifier=Modifier.weight(1f))
+                }
+            }
+            item {
                 DayPanel(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("REMINDER ARRANGEMENT", style = MaterialTheme.typography.labelSmall,
@@ -145,7 +195,7 @@ fun GroupEditor(
                             Switch(checked = multipleReminders, onCheckedChange = { value ->
                                 if (value && slots.isEmpty()) {
                                     slots.add(GroupReminderSlot(java.util.UUID.randomUUID().toString(),
-                                        "Check-in", hour, minute, reminder, selected.toList(), reminderMessage))
+                                        "Check-in", hour, minute, reminder, selected.toList(), reminderMessage,selectedMeasures.toList()))
                                 }
                                 multipleReminders = value
                             })
@@ -170,7 +220,7 @@ fun GroupEditor(
                                 }) { Text("Reminder time · %02d:%02d".format(hour, minute)) }
                             }
                         } else {
-                            Text("Give each reminder a time and choose its trackers. A tracker can be assigned to only one reminder in this group.",
+                            Text("Give each reminder a time and choose its trackers. Single-time trackers use one slot. Multi-time daily trackers and fixed courses can appear at each of their configured times.",
                                 color = DayStyle.subdued, style = MaterialTheme.typography.bodySmall)
                         }
                         Text("Membership suppresses individual reminders even if this group is paused or its alerts are disabled.",
@@ -178,6 +228,7 @@ fun GroupEditor(
                     }
                 }
             }
+            if(attempted && measureError!=null)item{Text(measureError,color=DayStyle.error)}
             if (multipleReminders) {
                 items(slots.size, key = { index -> slots[index].id }) { index ->
                     val slot = slots[index]
@@ -212,7 +263,7 @@ fun GroupEditor(
                                 fontWeight = FontWeight.Bold, color = DayStyle.subdued)
                             trackers.filter { it.id in selected }.forEach { tracker ->
                                 val assignedHere = tracker.id in slot.trackerIds
-                                val assignedElsewhere = slots.any { it.id != slot.id && tracker.id in it.trackerIds }
+                                val assignedElsewhere = tracker.id !in repeatableIds && slots.any { it.id != slot.id && tracker.id in it.trackerIds }
                                 Row(verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp)) {
                                     Checkbox(checked = assignedHere,
@@ -226,7 +277,18 @@ fun GroupEditor(
                                         color = if (assignedElsewhere) DayStyle.subdued else DayStyle.ink)
                                 }
                             }
-                            if (slot.trackerIds.isEmpty()) {
+                            Text("INCLUDED MEASUREMENTS",style=MaterialTheme.typography.labelSmall,color=DayStyle.subdued)
+                            measurements.filter {it.id in selectedMeasures}.forEach {measure ->
+                                val here=measure.id in slot.measureIds
+                                Row(verticalAlignment=Alignment.CenterVertically) {
+                                    Checkbox(checked=here,onCheckedChange={ yes->
+                                        slots[index]=slot.copy(measureIds=if(yes)slot.measureIds+measure.id
+                                            else slot.measureIds-measure.id)
+                                    })
+                                    Text(measure.name)
+                                }
+                            }
+                            if (slot.trackerIds.isEmpty() && slot.measureIds.isEmpty()) {
                                 Text("Select at least one tracker", color = DayStyle.error,
                                     style = MaterialTheme.typography.bodySmall)
                             }
@@ -267,7 +329,7 @@ fun GroupEditor(
         }
         if (attempted && !valid) {
             Text(if (name.isBlank()) "Give the group a name" else if (selected.isEmpty())
-                "Select at least one tracker" else slotError ?: "Group name is too long",
+                "Select at least one tracker" else slotError ?: courseError ?: dailyError ?: "Group name is too long",
                 Modifier.padding(horizontal = 18.dp, vertical = 4.dp), color = DayStyle.error)
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),

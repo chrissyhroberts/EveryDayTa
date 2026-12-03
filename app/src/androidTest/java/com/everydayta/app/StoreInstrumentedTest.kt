@@ -76,6 +76,34 @@ class StoreInstrumentedTest {
         assertEquals(original,restored.uuid)
         assertEquals(2,store.entries(restored.id)[date])
     }
+
+    @Test fun multiSelectBackupRestoreAndCsvPreserveAllSelectedItems() {
+        val id=store.save(Tracker(0,"Symptoms",listOf("A","B","C"),0,8,0,false,
+            itemNames=listOf("Headache","Nausea","Fatigue"),selectionMode=SelectionMode.MULTIPLE))
+        val day=LocalDate.of(2026,10,17)
+        store.setSelectedItems(id,day,setOf(0,2))
+        val csv=store.trackerCsv(id,2026)
+        assertTrue(csv.contains("\"multi_score\""))
+        assertTrue(csv.contains("\"Headache\""))
+        assertTrue(csv.contains("\"Fatigue\""))
+        val json=store.backup()
+        assertTrue(json.contains("\"multiEntries\""))
+        store.restore(json)
+        val restored=store.trackers().single()
+        assertEquals(SelectionMode.MULTIPLE,restored.selectionMode)
+        assertEquals(setOf(0,2),store.selectedItemsOn(restored.id,day))
+    }
+
+    @Test fun tidyCsvImportUsesStableUuidAfterTrackerRename() {
+        val id=store.save(Tracker(0,"Before",listOf("Low","High"),0,8,0,false,
+            itemNames=listOf("Low name","High name")))
+        val day=LocalDate.of(2026,10,17)
+        store.score(id,day,2)
+        val csv=store.trackerCsv(id,2026)
+        store.save(store.trackers().single().copy(name="After"))
+        assertEquals(1,store.importCsv(csv))
+        assertEquals(2,store.entries(id)[day])
+    }
     @Test fun malformedBackupDoesNotDestroyData() {
         store.save(Tracker(0,"Keep",listOf("No","Yes"),0,20,0,false))
         try {store.restore("{\"format\":\"daygrid-v2\",\"trackers\":[{}]}");fail("Expected validation failure")}
@@ -489,12 +517,12 @@ class StoreInstrumentedTest {
         store.score(a, LocalDate.of(2025, 10, 18), 1)
         store.score(b, LocalDate.of(2026, 10, 18), 1)
         val tracker = store.trackers().single { it.id == a }
-        val uri = ShareExports.dataset(context, tracker, store.entries(a), 2026)
+        val uri = ShareExports.dataset(context, tracker, store.trackerCsv(a, 2026), 2026)
         val csv = context.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }
         assertTrue(csv.contains("\"2026-10-18\""))
         assertFalse(csv.contains("2025-10-18"))
         assertFalse(csv.contains("Private"))
-        assertTrue(csv.contains("tracker_uuid,tracker,date,score,label"))
+        assertTrue(csv.startsWith(TidyCsv.HEADER))
     }
 
     @Test fun corruptedV6GroupSettingsDoNotDeleteExistingData() {

@@ -14,7 +14,8 @@ fun coveredIndividualTrackerIds(groups: List<TrackerGroup>): Set<Long> =
 
 /** Shared by alarm registration and alarm delivery to avoid divergent suppression rules. */
 fun individualReminderAllowed(tracker: Tracker, coveredByGroup: Boolean): Boolean =
-    tracker.reminder && !tracker.paused && !coveredByGroup
+    tracker.reminder && !tracker.paused && !tracker.hasCourse && tracker.selectionMode == SelectionMode.ONE &&
+        !tracker.hasMultipleDailyTimes() && !coveredByGroup
 
 /**
  * Assign one stable owner per tracker, using group creation order (database ID).
@@ -60,7 +61,7 @@ fun groupNotificationTrackerIds(group: TrackerGroup, slot: GroupReminderSlot,
     val slotOwners = reminderOwnerSlotByTrackerId(group)
     return trackers.asSequence()
         .filter { owners[it.id] == group.id && slotOwners[it.id] == slot.id }
-        .filter { dueAndMissing(it, day, scores) }
+        .filter { it.selectionMode == SelectionMode.ONE && dueAndMissing(it, day, scores) }
         .mapTo(mutableSetOf()) { it.id }
 }
 
@@ -71,3 +72,33 @@ fun groupNotificationTrackerIds(group: TrackerGroup, allGroups: List<TrackerGrou
     group.effectiveReminderSlots().flatMapTo(mutableSetOf()) { slot ->
         groupNotificationTrackerIds(group, slot, allGroups, trackers, day, scores)
     }
+
+/** Stable ownership is independent of group pause/reminder flags. */
+fun coveredIndividualMeasureIds(groups:List<TrackerGroup>):Set<Long> =
+    groups.flatMapTo(mutableSetOf()){it.measureIds}
+
+fun groupMeasureEntries(group:TrackerGroup,slot:GroupReminderSlot,groups:List<TrackerGroup>,
+                        measures:List<MeasureTracker>,completed:Map<Long,Set<java.time.LocalTime>>,
+                        day:LocalDate):List<MeasureOccurrence> {
+    if(group.paused || !slot.enabled || group !in groups ||
+        group.effectiveReminderSlots().none{it.id==slot.id})return emptyList()
+    val owners=mutableMapOf<Long,Long>()
+    groups.sortedBy{it.id}.forEach{g->g.measureIds.forEach{id->owners.putIfAbsent(id,g.id)}}
+    val at=java.time.LocalTime.of(slot.hour,slot.minute)
+    return measures.asSequence().filter { it.id in slot.measureIds && it.id in group.measureIds &&
+        owners[it.id]==group.id }.flatMap { measure ->
+        measure.occurrencesOn(day).asSequence().filter{it.time==at && it.time !in completed[measure.id].orEmpty()}
+    }.toList()
+}
+
+/** Check-in sequence independent of ordinary tracker numeric IDs. */
+fun Store.groupMeasurePending(groupId:Long,slotId:String?):List<Pair<MeasureTracker,MeasureOccurrence>> {
+    val groups=groups()
+    val group=groups.firstOrNull{it.id==groupId}?:return emptyList()
+    val slot=group.effectiveReminderSlots().firstOrNull{it.id==slotId}?:return emptyList()
+    val measures=measureTrackers()
+    val today=LocalDate.now()
+    val records=slot.measureIds.associateWith{measureCompleted(it,today)}
+    val due=groupMeasureEntries(group,slot,groups,measures,records,today)
+    return due.mapNotNull{occ->measures.firstOrNull{it.id==occ.measureId}?.let {it to occ} }
+}

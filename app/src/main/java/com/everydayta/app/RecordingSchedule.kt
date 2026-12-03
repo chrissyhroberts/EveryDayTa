@@ -81,7 +81,8 @@ data class RecordingSchedule(
 
 /** At most one check-in notification per tracker/date; explicit completion always wins. */
 fun dueAndMissing(tracker: Tracker, day: LocalDate, scores: Map<Long, Int>): Boolean =
-    !tracker.paused && tracker.schedule.dueOn(day) && scores[tracker.id] == null
+    !tracker.paused && !tracker.hasCourse && tracker.selectionMode == SelectionMode.ONE &&
+        !tracker.hasMultipleDailyTimes() && tracker.schedule.dueOn(day) && scores[tracker.id] == null
 
 /** Calculate the next *eligible* reminder time, including DST/time-zone transitions. */
 fun nextDueReminder(now: java.time.ZonedDateTime, hour: Int, minute: Int,

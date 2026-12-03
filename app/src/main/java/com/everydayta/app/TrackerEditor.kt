@@ -22,6 +22,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.time.LocalTime
 
 private val defaultLabels = presetLabels(0)
 
@@ -30,6 +31,8 @@ private val defaultLabels = presetLabels(0)
 fun TrackerEditor(
     existing: Tracker?,
     canEditLabels: Boolean,
+    initialReminder: Boolean = false,
+    initialSelectionMode: SelectionMode = SelectionMode.ONE,
     existingNames: List<Pair<Long, String>> = emptyList(),
     onCancel: () -> Unit,
     onSave: (Tracker) -> Unit
@@ -40,6 +43,17 @@ fun TrackerEditor(
     val labels = remember(identity) {
         mutableStateListOf<String>().apply { addAll(existing?.labels ?: defaultLabels) }
     }
+    val itemNames = remember(identity) {
+        mutableStateListOf<String>().apply { addAll(existing?.itemNames ?: (existing?.labels ?: defaultLabels)) }
+    }
+    LaunchedEffect(labels.toList()) {
+        if (existing == null) {
+            itemNames.clear()
+            itemNames.addAll(labels)
+        }
+    }
+    var retiredLabels by remember(identity) { mutableStateOf(existing?.retiredLabelIndices ?: emptySet()) }
+    var selectionMode by remember(identity) { mutableStateOf(existing?.selectionMode ?: initialSelectionMode) }
     // Presets are conveniences: actual stored values are always explicit ordered labels.
     var preset by remember(identity) {
         mutableIntStateOf(
@@ -53,13 +67,16 @@ fun TrackerEditor(
     }
     var expandLabels by remember(identity) { mutableStateOf(false) }
     var palette by remember(identity) { mutableIntStateOf(existing?.palette ?: 0) }
-    var reminder by remember(identity) { mutableStateOf(existing?.reminder ?: false) }
+    var reminder by remember(identity) { mutableStateOf(existing?.reminder ?: initialReminder) }
     var reminderMessage by remember(identity) { mutableStateOf(existing?.reminderMessage.orEmpty()) }
     var paused by remember(identity) { mutableStateOf(existing?.paused ?: false) }
     var allowPastEntries by remember(identity) { mutableStateOf(existing?.allowPastEntries ?: true) }
     var allowFutureEntries by remember(identity) { mutableStateOf(existing?.allowFutureEntries ?: false) }
-    var hour by remember(identity) { mutableIntStateOf(existing?.hour ?: 20) }
-    var minute by remember(identity) { mutableIntStateOf(existing?.minute ?: 0) }
+    val dailyTimes = remember(identity) { mutableStateListOf<LocalTime>().apply {
+        addAll(existing?.recordingTimes() ?: listOf(LocalTime.of(20,0)))
+    } }
+    val hour = dailyTimes.first().hour
+    val minute = dailyTimes.first().minute
     var schedule by remember(identity) { mutableStateOf(existing?.schedule ?: RecordingSchedule.DAILY) }
     var attempted by remember(identity) { mutableStateOf(false) }
 
@@ -67,6 +84,10 @@ fun TrackerEditor(
     val problem = trackerFormError(name, labels) ?: if (duplicateName)
         "A tracker with this name already exists." else null
     val time = "%02d:%02d".format(hour, minute)
+    val timesValid = runCatching { DailySlotRules.validate(dailyTimes.toList()) }.isSuccess
+    val timeError = if (timesValid) null else "Choose 1–4 different times."
+    val selectionError = if (selectionMode == SelectionMode.MULTIPLE && dailyTimes.size > 1)
+        "Select one item when this tracker has multiple daily times." else null
 
     Column(Modifier.fillMaxSize()) {
         LazyColumn(
@@ -84,6 +105,55 @@ fun TrackerEditor(
                         else "Update how this tracker looks and when it reminds you.",
                         color = DayStyle.subdued, style = MaterialTheme.typography.bodyMedium
                     )
+                }
+            }
+            item {
+                if (existing != null) {
+                    DayPanel(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            EditorSectionTitle("03", "Tracked items")
+                            Text("Add new items or retire old ones without changing historical scores. Retired items disappear from future entry screens but remain in history.",
+                                style = MaterialTheme.typography.bodySmall, color = DayStyle.subdued)
+                            labels.forEachIndexed { index, label ->
+                                Row(verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Column(Modifier.weight(1f)) {
+                                        OutlinedTextField(
+                                            value = itemNames.getOrNull(index) ?: label,
+                                            onValueChange = { value -> itemNames[index] = value },
+                                            enabled = index !in retiredLabels,
+                                            label = { Text("Item name") },
+                                            singleLine = true
+                                        )
+                                        if (index in retiredLabels) Text("Retired", style = MaterialTheme.typography.labelSmall, color = DayStyle.subdued)
+                                    }
+                                    if (index in retiredLabels) TextButton(onClick = {
+                                        retiredLabels = retiredLabels - index
+                                    }) { Text("Restore") } else OutlinedButton(
+                                        enabled = retiredLabels.size < labels.size - 1,
+                                        onClick = { retiredLabels = retiredLabels + index }) { Text("Retire") }
+                                }
+                            }
+                            OutlinedButton(enabled = labels.size < 11, onClick = {
+                                labels.add("New item ${labels.size + 1}")
+                                itemNames.add("New item ${itemNames.size + 1}")
+                                preset = 3
+                            }, modifier = Modifier.fillMaxWidth()) { Text("+ Add tracked item") }
+                            Text("How many can be recorded at once?", fontWeight = FontWeight.SemiBold)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(selected=selectionMode==SelectionMode.ONE,
+                                    onClick={selectionMode=SelectionMode.ONE},label={Text("Select one")})
+                                FilterChip(selected=selectionMode==SelectionMode.MULTIPLE,
+                                    enabled=dailyTimes.size == 1,
+                                    onClick={selectionMode=SelectionMode.MULTIPLE},label={Text("Select multiple")})
+                            }
+                            Text(if(selectionMode==SelectionMode.ONE) "One tracked item is recorded for each occurrence."
+                                else "Up to ${SelectionMode.MAX_ITEMS_PER_OCCURRENCE} active tracked items can be recorded for each occurrence.",
+                                style=MaterialTheme.typography.bodySmall,color=DayStyle.subdued)
+                            if (dailyTimes.size > 1) Text("Multiple selection is available when there is one daily time.",
+                                style=MaterialTheme.typography.bodySmall,color=DayStyle.subdued)
+                        }
+                    }
                 }
             }
             item {
@@ -236,6 +306,37 @@ fun TrackerEditor(
                             }
                             Switch(checked = reminder, onCheckedChange = { reminder = it })
                         }
+                        Text("How many entries each day?", fontWeight = FontWeight.SemiBold)
+                        Text("Each time is recorded separately. One time keeps the familiar whole-day square; two split diagonally; three or four use quadrants.",
+                            style = MaterialTheme.typography.bodySmall, color = DayStyle.subdued)
+                        dailyTimes.toList().forEachIndexed { index, slotTime ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                                Text("${index+1}", modifier = Modifier.width(22.dp))
+                                OutlinedButton(onClick = {
+                                    TimePickerDialog(context, { _, h, m ->
+                                        dailyTimes[index] = LocalTime.of(h,m)
+                                        // An ad-hoc change need not be entered in time order.
+                                        val ordered=dailyTimes.sorted()
+                                        dailyTimes.clear();dailyTimes.addAll(ordered)
+                                    }, slotTime.hour, slotTime.minute, true).show()
+                                }, modifier = Modifier.weight(1f)) {
+                                    Text(slotTime.toString())
+                                }
+                                if (dailyTimes.size > 1) TextButton(onClick = {
+                                    dailyTimes.removeAt(index)
+                                }) { Text("Remove") }
+                            }
+                        }
+                        if (dailyTimes.size < 4) OutlinedButton(
+                            enabled = dailyTimes.last() != LocalTime.of(23,59),onClick = {
+                            val next = dailyTimes.last().plusHours(if (dailyTimes.last().hour < 20) 4 else 1)
+                            dailyTimes.add(next)
+                        }) { Text("+ Add daily time") }
+                        if (timeError != null) Text(timeError, color = DayStyle.error,
+                            style = MaterialTheme.typography.bodySmall)
+                        if (existing != null) Text("Change these times whenever your routine changes. The new schedule starts today; older dates and recorded times remain unchanged.",
+                            style = MaterialTheme.typography.bodySmall,color=DayStyle.subdued)
                         if (reminder) {
                             OutlinedTextField(
                                 value = reminderMessage, onValueChange = { reminderMessage = it.take(240) },
@@ -245,24 +346,7 @@ fun TrackerEditor(
                                 supportingText = { Text("Optional · ${reminderMessage.length}/240 characters") },
                                 minLines = 2, maxLines = 3
                             )
-                            Surface(
-                                modifier = Modifier.fillMaxWidth().clickable {
-                                    TimePickerDialog(context, { _, h, m -> hour = h; minute = m },
-                                        hour, minute, true).show()
-                                },
-                                shape = RoundedCornerShape(14.dp),
-                                color = DayStyle.paleTeal
-                            ) {
-                                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Remind me at", modifier = Modifier.weight(1f),
-                                        color = DayStyle.ink)
-                                    Text(time, color = DayStyle.teal, fontWeight = FontWeight.Bold,
-                                        style = MaterialTheme.typography.titleMedium)
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Change ›", color = DayStyle.teal,
-                                        style = MaterialTheme.typography.labelMedium)
-                                }
-                            }
+
                         }
                     }
                 }
@@ -271,7 +355,7 @@ fun TrackerEditor(
                 DayPanel(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         EditorSectionTitle("05", "When is an entry due?")
-                        Text("Only scheduled days appear as due on Today or trigger reminders. You can still enter other days manually.",
+                        Text("Edit this whenever your routine changes. Changes start today; previous schedules and observations remain available.",
                             style = MaterialTheme.typography.bodySmall, color = DayStyle.subdued)
                         RecordingScheduleEditor(schedule) { schedule = it }
                     }
@@ -322,8 +406,8 @@ fun TrackerEditor(
         Surface(color = DayStyle.surface, shadowElevation = 12.dp) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (attempted && problem != null) {
-                    Text(problem, color = DayStyle.error, style = MaterialTheme.typography.bodySmall)
+                if (attempted && (problem != null || timeError != null || selectionError != null)) {
+                    Text(problem ?: timeError ?: selectionError.orEmpty(), color = DayStyle.error, style = MaterialTheme.typography.bodySmall)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically) {
@@ -332,7 +416,7 @@ fun TrackerEditor(
                     Button(
                         onClick = {
                             attempted = true
-                            if (problem == null) {
+                            if (problem == null && timeError == null && selectionError == null) {
                                 onSave(Tracker(existing?.id ?: 0L, name.trim(), labels.toList(),
                                     palette, hour, minute, reminder,
                                     existing?.uuid ?: java.util.UUID.randomUUID().toString(),
@@ -342,7 +426,8 @@ fun TrackerEditor(
                                         1 -> ScaleSemantics.ZERO_TO_TEN
                                         2 -> ScaleSemantics.DONE_NOT_DONE
                                         else -> ScaleSemantics.CUSTOM
-                                    }))
+                                    }, dailyTimes = if (dailyTimes.size == 1) emptyList() else dailyTimes.toList(),
+                                    retiredLabelIndices = retiredLabels, itemNames = itemNames.toList(), selectionMode = selectionMode))
                             }
                         },
                         modifier = Modifier.weight(1.5f).height(52.dp),

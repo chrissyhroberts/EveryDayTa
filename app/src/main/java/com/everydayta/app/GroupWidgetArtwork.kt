@@ -8,6 +8,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.Path
 import android.os.Bundle
 import java.time.LocalDate
 import java.time.YearMonth
@@ -22,7 +23,10 @@ object GroupWidgetArtwork {
     private const val TEAL = 0xff176b60.toInt()
 
     fun render(context: Context, members: List<Tracker>, observations: Map<Long, Map<LocalDate, Int>>,
-               month: YearMonth, options: Bundle): Bitmap {
+               month: YearMonth, options: Bundle,
+               courses: Map<Long, FixedCourse> = emptyMap(),
+               courseRecords: Map<Long, Map<OccurrenceKey, DoseRecord>> = emptyMap(),
+               dailySlotScores: Map<Long,Map<OccurrenceKey,Int>> = emptyMap()): Bitmap {
         val portrait = context.resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE
         val (outerW, outerH) = WidgetLayoutRules.hostDimensions(
             options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250),
@@ -79,14 +83,77 @@ object GroupWidgetArtwork {
             for (day in 1..month.lengthOfMonth()) {
                 val date = month.atDay(day)
                 val value = observations[tracker.id]?.get(date) ?: 0
-                paint.color = if (value == 0) GREY else Palettes.color(tracker, value)
                 paint.style = Paint.Style.FILL
                 val left = gridX + (day - 1) * cellW
                 val top = y + max(1f, rowH * .19f)
                 val bottom = y + rowH - max(1f, rowH * .19f)
                 val gap = min(1.8f, cellW * .15f)
-                canvas.drawRoundRect(RectF(left + gap / 2, top, left + cellW - gap / 2, bottom),
-                    min(2.5f, cellW * .22f), min(2.5f, cellW * .22f), paint)
+                val x1=left+gap/2;val x2=left+cellW-gap/2
+                val active = courses[tracker.id]?.eventsOn(date).orEmpty()
+                if (courses[tracker.id] != null) {
+                    val hues = active.map { occurrence -> when(courseRecords[tracker.id]?.get(OccurrenceKey(date,occurrence.slot))?.status) {
+                        DoseStatus.TAKEN -> 0xff238767.toInt()
+                        DoseStatus.NOT_TAKEN -> 0xffc85f62.toInt()
+                        DoseStatus.SKIPPED -> 0xffbd8c40.toInt()
+                        null -> 0xffb9c8cc.toInt()
+                    }}
+                    val halfW=(x2-x1)/2;val halfH=(bottom-top)/2
+                    when(hues.size) {
+                        0,1 -> {
+                            paint.color=hues.firstOrNull() ?: GREY
+                            canvas.drawRoundRect(RectF(x1,top,x2,bottom),1f,1f,paint)
+                        }
+                        2 -> {
+                            val a=Path().apply {moveTo(x1,top);lineTo(x2,top);lineTo(x1,bottom);close()}
+                            val b=Path().apply {moveTo(x2,top);lineTo(x2,bottom);lineTo(x1,bottom);close()}
+                            paint.color=hues[0];canvas.drawPath(a,paint)
+                            paint.color=hues[1];canvas.drawPath(b,paint)
+                        }
+                        else -> {
+                            for(i in 0..3) {
+                                paint.color=hues.getOrNull(i) ?: GREY
+                                val px=x1+(if(i%2==0)0f else halfW)
+                                val py=top+(if(i<2)0f else halfH)
+                                canvas.drawRect(px,py,px+halfW,py+halfH,paint)
+                            }
+                            if(hues.size==3) {
+                                paint.color=MUTED
+                                canvas.drawLine(x1+halfW+1f,bottom-1f,x2-1f,top+halfH+1f,paint)
+                            }
+                        }
+                    }
+                } else if (tracker.hasMultipleDailyTimes()) {
+                    val hues = if (tracker.dueOn(date) || tracker.timesOn(date).indices.any {
+                        dailySlotScores[tracker.id]?.containsKey(OccurrenceKey(date,it)) == true }) {
+                        tracker.timesOn(date).indices.map { slot -> Palettes.color(tracker,
+                            dailySlotScores[tracker.id]?.get(OccurrenceKey(date,slot)) ?: 0) }
+                    } else emptyList()
+                    val halfW=(x2-x1)/2;val halfH=(bottom-top)/2
+                    when(hues.size) {
+                        0,1 -> {paint.color=hues.firstOrNull() ?: GREY
+                            canvas.drawRoundRect(RectF(x1,top,x2,bottom),1f,1f,paint)}
+                        2 -> {
+                            val a=Path().apply{moveTo(x1,top);lineTo(x2,top);lineTo(x1,bottom);close()}
+                            val b=Path().apply{moveTo(x2,top);lineTo(x2,bottom);lineTo(x1,bottom);close()}
+                            paint.color=hues[0];canvas.drawPath(a,paint)
+                            paint.color=hues[1];canvas.drawPath(b,paint)
+                        }
+                        else -> {
+                            for(i in 0..3) {
+                                paint.color=hues.getOrNull(i) ?: GREY
+                                val px=x1+(if(i%2==0)0f else halfW)
+                                val py=top+(if(i<2)0f else halfH)
+                                canvas.drawRect(px,py,px+halfW,py+halfH,paint)
+                            }
+                            if(hues.size==3) {paint.color=MUTED
+                                canvas.drawLine(x1+halfW+1f,bottom-1f,x2-1f,top+halfH+1f,paint)}
+                        }
+                    }
+                } else {
+                    paint.color = if (value == 0) GREY else Palettes.color(tracker, value)
+                    canvas.drawRoundRect(RectF(x1, top, x2, bottom),
+                        min(2.5f, cellW * .22f), min(2.5f, cellW * .22f), paint)
+                }
                 if (date == LocalDate.now()) {
                     paint.style = Paint.Style.STROKE
                     paint.strokeWidth = max(1f, cellW * .12f)
