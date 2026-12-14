@@ -5,7 +5,7 @@ import java.time.YearMonth
 
 /** Month navigation and screen geometry independent of Android. */
 object GroupMonthRules {
-    fun monthFor(offset: Int, today: LocalDate = LocalDate.now()): YearMonth =
+    fun monthFor(offset: Int, today: LocalDate = AppDay.now()): YearMonth =
         YearMonth.from(today).plusMonths(offset.coerceIn(-120, 120).toLong())
 
     fun move(offset: Int, delta: Int): Int = (offset + delta).coerceIn(-120, 120)

@@ -3,7 +3,7 @@ package com.everydayta.app
 import android.app.NotificationManager
 import android.content.Intent
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
@@ -28,7 +28,7 @@ import java.time.LocalTime
 
 /** Dedicated focused observation screen shared by individual and group reminders.
  * The scheduled time is metadata; actual measurements use the time the value was observed. */
-class MeasureQuickEntryActivity:ComponentActivity() {
+class MeasureQuickEntryActivity:FragmentActivity() {
     companion object {
         const val MEASURE_ID="measurement_id"
         const val MEASURE_TIME="measurement_time"
@@ -45,7 +45,7 @@ class MeasureQuickEntryActivity:ComponentActivity() {
         val chosenTime=intent.getStringExtra(MEASURE_TIME)?.let{runCatching{LocalTime.parse(it)}.getOrNull()}
         val day=intent.getStringExtra(DAY)
         val manual=intent.getBooleanExtra(MANUAL,false)
-        setContent {
+        setAppLockedContent {
             EveryDayTaTheme {
                 var current by remember{mutableStateOf<Pair<MeasureTracker,MeasureOccurrence>?>(null)}
                 var remaining by remember{mutableIntStateOf(0)}
@@ -56,11 +56,11 @@ class MeasureQuickEntryActivity:ComponentActivity() {
                 fun load() {
                     lifecycleScope.launch {
                         val result=withContext(Dispatchers.IO){ Store(this@MeasureQuickEntryActivity).use { db ->
-                            if(day!=LocalDate.now().toString()) emptyList() else
+                            if(day!=AppDay.now().toString()) emptyList() else
                                 if(groupId>=0) db.groupMeasurePending(groupId,slotId)
                                 else db.measureTrackers().firstOrNull{it.id==measureId}?.let {def->
                                     if((manual || def.reminder) && (manual || def.id !in coveredIndividualMeasureIds(db.groups())))
-                                        db.pendingMeasureOccurrences(def,LocalDate.now())
+                                        db.pendingMeasureOccurrences(def,AppDay.now())
                                             .filter { chosenTime==null || it.time==chosenTime }
                                             .map{def to it}
                                     else emptyList()
@@ -83,8 +83,7 @@ class MeasureQuickEntryActivity:ComponentActivity() {
                         .verticalScroll(rememberScrollState()).padding(20.dp),
                         verticalArrangement=Arrangement.spacedBy(14.dp)) {
                         Row(verticalAlignment=Alignment.CenterVertically) {
-                            Text("EveryDayTa · measurement",style=MaterialTheme.typography.titleMedium,
-                                modifier=Modifier.weight(1f),color=DayStyle.teal)
+                            EveryDayTaHeading(Modifier.weight(1f), "EveryDayTa · measurement", DayStyle.teal)
                             TextButton(onClick={finishAndRemoveTask()}){Text("Close")}
                         }
                         if(pair==null){CircularProgressIndicator()}
@@ -130,7 +129,7 @@ class MeasureQuickEntryActivity:ComponentActivity() {
                                                 val fresh=if(groupId>=0)db.groupMeasurePending(groupId,slotId)
                                                 else db.measureTrackers().firstOrNull{it.id==measureId}?.let{d->
                                                     if((manual || d.reminder) && (manual || d.id !in coveredIndividualMeasureIds(db.groups())))
-                                                        db.pendingMeasureOccurrences(d,LocalDate.now()).filter{
+                                                        db.pendingMeasureOccurrences(d,AppDay.now()).filter{
                                                             chosenTime==null || it.time==chosenTime}.map{d to it}
                                                     else emptyList()
                                                 }.orEmpty()

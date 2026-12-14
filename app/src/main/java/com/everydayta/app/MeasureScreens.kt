@@ -4,6 +4,7 @@ import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.content.Context
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -84,7 +85,8 @@ fun MeasurementHome(store:Store,revision:Int,requestedMode:MeasureMode?,onConsum
                     requestedScheduled:Boolean=false,requestedReminder:Boolean=false,
                     requestedSelection:SelectionMode=SelectionMode.ONE,
                     requestedId:Long=-1L,onConsumeId:()->Unit={},
-                    requestedEditId:Long=-1L,onConsumeEditId:()->Unit={}) {
+                    requestedEditId:Long=-1L,onConsumeEditId:()->Unit={},
+                    onBackToTrackers:()->Unit={}) {
     val scope=rememberCoroutineScope()
     val context=LocalContext.current
     var list by remember { mutableStateOf(emptyList<MeasureTracker>()) }
@@ -96,6 +98,7 @@ fun MeasurementHome(store:Store,revision:Int,requestedMode:MeasureMode?,onConsum
     var pairedPreset by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var busy by remember {mutableStateOf(false)}
+    var confirmExitEdit by remember { mutableStateOf(false) }
     LaunchedEffect(revision,refreshing) { list=withContext(Dispatchers.IO){store.measureTrackers()} }
     LaunchedEffect(requestedMode) {
         if(requestedMode!=null){mode=requestedMode;editing=true;editExisting=null;pairedPreset=false;selected=-1L;message="";onConsume()}
@@ -143,6 +146,29 @@ fun MeasurementHome(store:Store,revision:Int,requestedMode:MeasureMode?,onConsum
             } ?: error("Cannot write to selected destination")
         })
     }
+    BackHandler(enabled = editing || selected > 0L) {
+        when {
+            editing -> confirmExitEdit = true
+            selected > 0L -> { selected = -1L; message = "" }
+            else -> onBackToTrackers()
+        }
+    }
+    if (confirmExitEdit) {
+        AlertDialog(
+            onDismissRequest = { confirmExitEdit = false },
+            title = { Text("Discard changes?") },
+            text = { Text("Your unsaved measurement changes will be lost.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmExitEdit = false
+                    editing = false
+                    editExisting = null
+                    message = ""
+                }) { Text("Discard") }
+            },
+            dismissButton = { TextButton(onClick = { confirmExitEdit = false }) { Text("Keep editing") } }
+        )
+    }
     // Content is independent of daily ordinal trackers and does not impose four recordings/day.
     when {
         editing -> MeasureDefinitionEditor(mode,existing=editExisting,pairedPreset=pairedPreset,
@@ -166,6 +192,7 @@ fun MeasurementHome(store:Store,revision:Int,requestedMode:MeasureMode?,onConsum
         else -> Column(Modifier.fillMaxSize().padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.fillMaxWidth()) {
                 Text("Measurements",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
+                TextButton(onClick=onBackToTrackers){Text("Back to trackers")}
                 TextButton(onClick={exportLauncher.launch("everydayta-measurements.csv")},enabled=list.isNotEmpty()){Text("Export CSV")}
             }
             Text("Signed numbers, paired readings and counters. Record as often as you like.",color=DayStyle.subdued)
@@ -218,7 +245,7 @@ private fun MeasureDefinitionEditor(mode:MeasureMode,existing:MeasureTracker?=nu
     var allowPast by remember(mode,existing?.id) { mutableStateOf(existing?.allowPastEntries ?: true) }
     var allowFuture by remember(mode,existing?.id) { mutableStateOf(existing?.allowFutureEntries ?: false) }
     var items by remember(mode,existing?.id) { mutableStateOf(existing?.items ?: listOf(
-        TrackedItem(name="Item 1", effectiveFrom=LocalDate.now(), schedule=RecordingSchedule.DAILY,
+        TrackedItem(name="Item 1", effectiveFrom=AppDay.now(), schedule=RecordingSchedule.DAILY,
             times=listOf(LocalTime.of(20,0))))) }
     var expandedItemId by remember(mode,existing?.id) {
         mutableStateOf(if (mode == MeasureMode.EVENT) null else items.firstOrNull()?.id)
@@ -335,7 +362,7 @@ private fun MeasureDefinitionEditor(mode:MeasureMode,existing:MeasureTracker?=nu
                             OutlinedTextField(item.name,{value->items=items.mapIndexed { i, old -> if(i==index) old.copy(name=value) else old }},
                                 label={Text("Item ${index+1}")},modifier=Modifier.weight(1f),singleLine=true)
                             if (item.retiredOn == null) OutlinedButton(onClick={
-                                items=items.mapIndexed { i, old -> if(i==index) old.copy(retiredOn=LocalDate.now()) else old }
+                                items=items.mapIndexed { i, old -> if(i==index) old.copy(retiredOn=AppDay.now()) else old }
                             }) { Text("Retire") } else TextButton(onClick={
                                 items=items.mapIndexed { i, old -> if(i==index) old.copy(retiredOn=null) else old }
                             }) { Text("Restore") }
@@ -350,7 +377,7 @@ private fun MeasureDefinitionEditor(mode:MeasureMode,existing:MeasureTracker?=nu
                     }
                 }
                 OutlinedButton(onClick={
-                    val added=TrackedItem(name="Item ${items.size+1}",effectiveFrom=LocalDate.now(),schedule=schedule,times=dailyTimes,reminder=reminder)
+                    val added=TrackedItem(name="Item ${items.size+1}",effectiveFrom=AppDay.now(),schedule=schedule,times=dailyTimes,reminder=reminder)
                     items=items + added
                     expandedItemId=added.id
                 },modifier=Modifier.fillMaxWidth(),enabled=items.size<100) { Text("+ Add tracked item") }
@@ -462,9 +489,9 @@ private fun EventLoggerVisual(def: MeasureTracker, events: List<MeasureEvent>) {
             Instant.parse(it.observedAt).atZone(zone).toLocalDate()
         }.eachCount()
     }
-    var month by remember(def.id) { mutableStateOf(YearMonth.now()) }
+    var month by remember(def.id) { mutableStateOf(YearMonth.from(AppDay.now())) }
     val barMax = counts.values.maxOrNull()?.coerceAtLeast(1) ?: 1
-    val recentDays = (0..29).map { LocalDate.now().minusDays((29 - it).toLong()) }
+    val recentDays = (0..29).map { AppDay.now().minusDays((29 - it).toLong()) }
     val monthLabel = month.month.getDisplayName(java.time.format.TextStyle.FULL, Locale.UK)
     val recent = events.filter { it.kind == "EVENT" }.asReversed().take(5)
 
@@ -585,7 +612,7 @@ private fun MeasureDetail(def:MeasureTracker,store:Store,revision:Int,busy:Boole
     var chart by remember(def.id,def.chartStyle){mutableStateOf(def.chartStyle)}
     var days by remember(def.id){mutableIntStateOf(30)}
     var note by remember(def.id){mutableStateOf("")}
-    var observedDay by remember(def.id){mutableStateOf(LocalDate.now().toString())}
+    var observedDay by remember(def.id){mutableStateOf(AppDay.now().toString())}
     var observedTime by remember(def.id){mutableStateOf(LocalTime.now().withSecond(0).withNano(0).toString())}
     val entry=remember(def.id){mutableStateMapOf<String,String>()}
     var deleteConfirm by remember {mutableStateOf<String?>(null)}
@@ -634,7 +661,7 @@ private fun MeasureDetail(def:MeasureTracker,store:Store,revision:Int,busy:Boole
                         else if (selectedItemIds.size < SelectionMode.MAX_ITEMS_PER_OCCURRENCE) selectedItemIds + item.id
                         else selectedItemIds
                     },
-                        enabled=item.retiredOn==null || item.activeOn(LocalDate.now()),label={Text(item.name)})
+                        enabled=item.retiredOn==null || item.activeOn(AppDay.now()),label={Text(item.name)})
                 }
             }
         }
@@ -655,7 +682,7 @@ private fun MeasureDetail(def:MeasureTracker,store:Store,revision:Int,busy:Boole
                 if(def.mode==MeasureMode.EVENT){
                     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick={
-                            val current=runCatching { LocalDate.parse(observedDay) }.getOrDefault(LocalDate.now())
+                            val current=runCatching { LocalDate.parse(observedDay) }.getOrDefault(AppDay.now())
                             DatePickerDialog(context,{_,year,month,day->
                                 observedDay=LocalDate.of(year,month+1,day).toString()
                             },current.year,current.monthValue-1,current.dayOfMonth).show()
@@ -714,10 +741,10 @@ private fun MeasureDetail(def:MeasureTracker,store:Store,revision:Int,busy:Boole
                     Button(modifier=Modifier.fillMaxWidth(),enabled=!busy,onClick={
                         try {
                             val date=LocalDate.parse(observedDay)
-                            require(def.mode==MeasureMode.EVENT || def.allowPastEntries || !date.isBefore(LocalDate.now())) {
+                            require(def.mode==MeasureMode.EVENT || def.allowPastEntries || !date.isBefore(AppDay.now())) {
                                 "Past measurement entries are disabled for this tracker"
                             }
-                            require(def.mode==MeasureMode.EVENT || def.allowFutureEntries || !date.isAfter(LocalDate.now())) {
+                            require(def.mode==MeasureMode.EVENT || def.allowFutureEntries || !date.isAfter(AppDay.now())) {
                                 "Future measurement entries are disabled for this tracker"
                             }
                             val time=observedInstant()
@@ -739,7 +766,7 @@ private fun MeasureDetail(def:MeasureTracker,store:Store,revision:Int,busy:Boole
                                 warning="";note="";entry.clear()
                                 if(def.mode==MeasureMode.EVENT) {
                                     val now=LocalDateTime.now()
-                                    observedDay=now.toLocalDate().toString()
+                                    observedDay=AppDay.now().toString()
                                     observedTime=now.toLocalTime().withSecond(0).withNano(0).toString()
                                 }
                             }) {
@@ -756,12 +783,12 @@ private fun MeasureDetail(def:MeasureTracker,store:Store,revision:Int,busy:Boole
                 Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     Text("Scheduled measurements today",fontWeight=FontWeight.Bold)
                     if(def.paused) Text("Paused · records preserved",color=DayStyle.subdued)
-                    else if(!def.schedule.dueOn(LocalDate.now()))
+                    else if(!def.schedule.dueOn(AppDay.now()))
                         Text("No measurement scheduled for today",color=DayStyle.subdued)
                     else{
                         var completedTimes by remember(def.id,revision,localRevision){mutableStateOf(emptySet<LocalTime>())}
                         LaunchedEffect(def.id,revision,localRevision){
-                            completedTimes=withContext(Dispatchers.IO){store.measureCompleted(def.id,LocalDate.now())}
+                            completedTimes=withContext(Dispatchers.IO){store.measureCompleted(def.id,AppDay.now())}
                         }
                         def.dailyTimes.forEach {time->
                             Row(verticalAlignment=Alignment.CenterVertically) {
@@ -771,7 +798,7 @@ private fun MeasureDetail(def:MeasureTracker,store:Store,revision:Int,busy:Boole
                                     context.startActivity(Intent(context,MeasureQuickEntryActivity::class.java)
                                         .putExtra(MeasureQuickEntryActivity.MEASURE_ID,def.id)
                                         .putExtra(MeasureQuickEntryActivity.MEASURE_TIME,time.toString())
-                                        .putExtra(MeasureQuickEntryActivity.DAY,LocalDate.now().toString())
+                                        .putExtra(MeasureQuickEntryActivity.DAY,AppDay.now().toString())
                                         .putExtra(MeasureQuickEntryActivity.MANUAL,true))
                                 }) { Text("Record") }
                             }

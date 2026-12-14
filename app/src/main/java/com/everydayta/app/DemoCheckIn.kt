@@ -52,14 +52,14 @@ object DemoCheckIn {
         !isGroupDemo(intent) && intent.getBooleanExtra(QuickCheckIn.EXTRA_DEMO, false) &&
             intent.getLongExtra(QuickCheckIn.EXTRA_GROUP, -1L) == -1L &&
             trackerFor(intent.getLongExtra(QuickCheckIn.EXTRA_TRACKER, -1L)) != null &&
-            intent.getStringExtra(QuickCheckIn.EXTRA_DAY) == LocalDate.now().toString()
+            intent.getStringExtra(QuickCheckIn.EXTRA_DAY) == AppDay.now().toString()
 
     @Synchronized
     fun startGroup(context: Context): GroupStep {
         val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val session = if (p.getInt(SESSION, 0) == Int.MAX_VALUE) 1 else p.getInt(SESSION, 0) + 1
         p.edit().putInt(SESSION, session).putInt(STEP, 0)
-            .putString(DAY, LocalDate.now().toString()).commit()
+            .putString(DAY, AppDay.now().toString()).commit()
         return GroupStep(session, 0, demoGroup[0])
     }
 
@@ -70,11 +70,11 @@ object DemoCheckIn {
         if (!isGroupDemo(intent) ||
             !intent.getBooleanExtra(QuickCheckIn.EXTRA_DEMO, false) ||
             intent.getLongExtra(QuickCheckIn.EXTRA_GROUP, -1L) != -1L ||
-            intent.getStringExtra(QuickCheckIn.EXTRA_DAY) != LocalDate.now().toString()) return null
+            intent.getStringExtra(QuickCheckIn.EXTRA_DAY) != AppDay.now().toString()) return null
         val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (p.getInt(SESSION, 0) == 0 ||
             p.getInt(SESSION, 0) != intent.getIntExtra(EXTRA_GROUP_SESSION, -1) ||
-            p.getString(DAY, null) != LocalDate.now().toString()) return null
+            p.getString(DAY, null) != AppDay.now().toString()) return null
         val step = p.getInt(STEP, -1)
         return if (step in demoGroup.indices)
             GroupStep(p.getInt(SESSION, 0), step, demoGroup[step]) else null
@@ -83,7 +83,7 @@ object DemoCheckIn {
     @Synchronized
     fun activeGroupStep(context: Context): GroupStep? {
         val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (p.getString(DAY, null) != LocalDate.now().toString()) return null
+        if (p.getString(DAY, null) != AppDay.now().toString()) return null
         val step = p.getInt(STEP, -1)
         return if (p.getInt(SESSION, 0) > 0 && step in demoGroup.indices)
             GroupStep(p.getInt(SESSION, 0), step, demoGroup[step]) else null

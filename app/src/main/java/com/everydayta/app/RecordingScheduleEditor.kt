@@ -35,7 +35,7 @@ fun RecordingScheduleEditor(value: RecordingSchedule, onChange: (RecordingSchedu
             DropdownMenuItem(text = { Text(label) }, onClick = {
                 menuExpanded = false
                 val anchor = if (kind == RecordingSchedule.Kind.EVERY_N_DAYS ||
-                    kind == RecordingSchedule.Kind.EVERY_N_WEEKS) LocalDate.now() else value.anchor
+                    kind == RecordingSchedule.Kind.EVERY_N_WEEKS) AppDay.now() else value.anchor
                 onChange(value.copy(kind = kind, anchor = anchor))
             })
         }

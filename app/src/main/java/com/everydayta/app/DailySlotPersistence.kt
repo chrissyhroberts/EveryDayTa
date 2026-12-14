@@ -70,7 +70,7 @@ fun Store.recordDailySlot(id:Long,date:LocalDate,slot:Int,score:Int?) {
     val times=t.timesOn(date)
     require(slot in times.indices) { "Unscheduled daily time" }
     require(!t.paused) { "Resume this tracker before recording entries" }
-    require(dateEntryAllowed(date,LocalDate.now(),t.allowPastEntries,t.allowFutureEntries)) {
+    require(dateEntryAllowed(date,AppDay.now(),t.allowPastEntries,t.allowFutureEntries)) {
         "Entry is disabled for this date in tracker settings"
     }
     require(score==null || (score in 1..t.labels.size && score - 1 !in t.retiredLabelIndices)) {
@@ -85,7 +85,7 @@ fun Store.recordHistoricalTime(id:Long,date:LocalDate,time:LocalTime,score:Int?)
     val tracker=trackers().firstOrNull {it.id==id} ?: error("Unknown tracker")
     require(!tracker.hasCourse && !tracker.paused) { "This tracker cannot be edited" }
     require(tracker.selectionMode == SelectionMode.ONE) { "Use multi-select entry for this tracker" }
-    require(dateEntryAllowed(date,LocalDate.now(),tracker.allowPastEntries,tracker.allowFutureEntries)) {
+    require(dateEntryAllowed(date,AppDay.now(),tracker.allowPastEntries,tracker.allowFutureEntries)) {
         "Entry is disabled for this date"
     }
     require(score==null || (score in 1..tracker.labels.size && score - 1 !in tracker.retiredLabelIndices)) {

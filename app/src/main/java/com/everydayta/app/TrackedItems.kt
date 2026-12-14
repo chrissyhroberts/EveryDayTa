@@ -8,7 +8,7 @@ import java.util.UUID
 data class TrackedItem(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
-    val effectiveFrom: LocalDate = LocalDate.now(),
+    val effectiveFrom: LocalDate = AppDay.now(),
     val retiredOn: LocalDate? = null,
     val schedule: RecordingSchedule = RecordingSchedule.DAILY,
     val times: List<LocalTime> = listOf(LocalTime.of(20, 0)),

@@ -88,10 +88,12 @@ fun dueAndMissing(tracker: Tracker, day: LocalDate, scores: Map<Long, Int>): Boo
 fun nextDueReminder(now: java.time.ZonedDateTime, hour: Int, minute: Int,
                     predicate: (LocalDate) -> Boolean): java.time.ZonedDateTime? {
     require(hour in 0..23 && minute in 0..59)
+    val firstAppDay = AppDay.forTime(now)
+    val scheduledTime = java.time.LocalTime.of(hour, minute)
     for (delta in 0..2500L) {
-        val day = now.toLocalDate().plusDays(delta)
+        val day = firstAppDay.plusDays(delta)
         if (!predicate(day)) continue
-        val target = day.atTime(hour, minute).atZone(now.zone)
+        val target = AppDay.scheduledAt(day, scheduledTime, now.zone)
         if (target.isAfter(now)) return target
     }
     return null

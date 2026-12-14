@@ -180,9 +180,9 @@ fun DailySlotTrackerPage(
         val loaded=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {store.timedObservations(tracker.id)}
         value=loaded
     }
-    var year by remember(tracker.uuid) {mutableIntStateOf(LocalDate.now().year)}
+    var year by remember(tracker.uuid) {mutableIntStateOf(AppDay.now().year)}
     var layout by remember(tracker.uuid) {mutableIntStateOf(2)}
-    var chosen by remember(tracker.uuid) {mutableStateOf(LocalDate.now())}
+    var chosen by remember(tracker.uuid) {mutableStateOf(AppDay.now())}
     var month by remember(tracker.uuid) {mutableIntStateOf(0)}
     var numbers by remember(tracker.uuid) {mutableStateOf(false)}
     BackHandler(month>0) {month=0}
@@ -239,7 +239,7 @@ fun DailySlotTrackerPage(
                             Text("${slot+1} · $time",fontWeight=FontWeight.SemiBold)
                             Text(value?.let {tracker.itemNameAt(it - 1).ifEmpty { null }} ?: "Not recorded",
                                 color=DayStyle.subdued,style=MaterialTheme.typography.bodySmall)
-                            val editable=!tracker.paused && dateEntryAllowed(chosen,LocalDate.now(),
+                            val editable=!tracker.paused && dateEntryAllowed(chosen,AppDay.now(),
                                 tracker.allowPastEntries,tracker.allowFutureEntries)
                             if(editable) {
                                 tracker.labels.indices.toList().chunked(4).forEach { indices ->
@@ -272,7 +272,7 @@ fun DailySlotTrackerPage(
                             extraScores.forEach { row ->
                                 Text("${row.time} · ${tracker.itemNameAt(row.score - 1).ifEmpty { row.score.toString() }}",
                                     style=MaterialTheme.typography.bodySmall,color=DayStyle.subdued)
-                                val editable=!tracker.paused && dateEntryAllowed(chosen,LocalDate.now(),
+                                val editable=!tracker.paused && dateEntryAllowed(chosen,AppDay.now(),
                                     tracker.allowPastEntries,tracker.allowFutureEntries)
                                 if(editable) {
                                     tracker.labels.indices.toList().chunked(4).forEach { scores ->

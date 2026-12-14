@@ -5,10 +5,17 @@ import android.os.Build
 import android.os.Bundle
 import android.content.Intent
 import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.provider.Settings
+import android.widget.Toast
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import android.net.Uri
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -16,13 +23,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import androidx.compose.foundation.*
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -37,6 +46,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
@@ -44,6 +54,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -53,7 +64,7 @@ import java.time.YearMonth
 import java.time.format.TextStyle
 import java.util.Locale
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     private var requestedTracker by mutableLongStateOf(-1L)
     private var requestedGroup by mutableLongStateOf(-1L)
     private var requestedGroupSlot by mutableStateOf<String?>(null)
@@ -64,6 +75,11 @@ class MainActivity : ComponentActivity() {
     var externalDataRevision by mutableIntStateOf(0)
         private set
     private var openTab by mutableIntStateOf(0)
+
+    fun requireSensitiveAuthentication(onSuccess: () -> Unit, onFailure: (String) -> Unit) {
+        AppLock.authenticate(this, "Confirm EveryDayTa sync",
+            "Allow selected observations to leave this device", onSuccess, onFailure)
+    }
 
     override fun onResume() {
         super.onResume()
@@ -96,7 +112,7 @@ class MainActivity : ComponentActivity() {
         requestedGroupSlot = intent.getStringExtra("slot")
         ReminderNotifications.ensureChannel(this)
         lifecycleScope.launch(Dispatchers.IO) { Scheduler.schedule(this@MainActivity) }
-        setContent { EveryDayTaTheme { App(this, requestedTracker, requestedGroup, requestedGroupSlot, intentRevision,openTab) } }
+        setAppLockedContent { App(this, requestedTracker, requestedGroup, requestedGroupSlot, intentRevision,openTab) }
     }
 }
 
@@ -116,6 +132,14 @@ fun App(activity: MainActivity, initial: Long, initialGroup: Long, initialSlot: 
     val measures by produceState(initialValue = emptyList<MeasureTracker>(), revision) {
         val loaded = withContext(Dispatchers.IO) { store.measureTrackers() }
         value = loaded
+    }
+    var syncState by remember { mutableStateOf(SyncUiState()) }
+    LaunchedEffect(Unit) {
+        BackgroundSyncScheduler.ensureScheduled(activity)
+        BackgroundSyncScheduler.requestImmediate(activity)
+    }
+    LaunchedEffect(revision) {
+        syncState = withContext(Dispatchers.IO) { SyncCoordinator(activity).readUiState() }
     }
     var status by remember { mutableStateOf("") }
     fun shareTracker(tracker: Tracker, year: Int, layout: Int, month: Int, image: Boolean, showDates: Boolean = true) {
@@ -145,10 +169,11 @@ fun App(activity: MainActivity, initial: Long, initialGroup: Long, initialSlot: 
     var selected by remember { mutableLongStateOf(if (initialGroup >= 0) -1L else initial) }
     var groupSelected by remember { mutableLongStateOf(initialGroup) }
     var selectedGroupSlot by remember { mutableStateOf(if (initialGroup >= 0) initialSlot else null) }
-    LaunchedEffect(initial, initialGroup, initialSlot, intentRevision) {
+    LaunchedEffect(initial, initialGroup, initialSlot, intentRevision, openTab) {
         when {
             initialGroup >= 0 -> { selected = -1L; groupSelected = initialGroup; selectedGroupSlot = initialSlot }
             initial >= 0 -> { selected = initial; groupSelected = -1L; selectedGroupSlot = null }
+            else -> { selected = -1L; groupSelected = -1L; selectedGroupSlot = null }
         }
     }
     val permissionRevision = activity.notificationRevision
@@ -169,8 +194,17 @@ fun App(activity: MainActivity, initial: Long, initialGroup: Long, initialSlot: 
             activity.startActivity(settingsIntent)
         }
     }
-    var tab by remember { mutableIntStateOf(openTab) }
-    LaunchedEffect(intentRevision,openTab){if(openTab==2)tab=2}
+    // Primary navigation is Today, Review, Trackers and Sync. Measurement
+    // management remains reachable from Trackers, while legacy widget intents
+    // can still open the measurement destination directly.
+    var tab by remember { mutableIntStateOf(openTab.coerceIn(0, 4)) }
+    var measurementViewOpen by remember { mutableStateOf(openTab == 2) }
+    LaunchedEffect(intentRevision, openTab) {
+        when (openTab) {
+            2 -> { tab = 2; measurementViewOpen = true }
+            0, 1, 3, 4 -> { tab = openTab; measurementViewOpen = false }
+        }
+    }
     var requestedMeasureMode by remember { mutableStateOf<MeasureMode?>(null) }
     var requestedMeasureScheduled by remember { mutableStateOf(false) }
     var requestedMeasureReminder by remember { mutableStateOf(false) }
@@ -189,6 +223,7 @@ fun App(activity: MainActivity, initial: Long, initialGroup: Long, initialSlot: 
         requestedMeasureReminder = reminders
         requestedMeasureSelection = selection
         tab = 2
+        measurementViewOpen = true
     }
     fun openMeasureTracker(id: Long) {
         selected = -1L
@@ -197,6 +232,7 @@ fun App(activity: MainActivity, initial: Long, initialGroup: Long, initialSlot: 
         requestedMeasureEditId = -1L
         requestedMeasureId = id
         tab = 2
+        measurementViewOpen = true
     }
     fun editMeasureSchedule(id: Long) {
         selected = -1L
@@ -205,11 +241,12 @@ fun App(activity: MainActivity, initial: Long, initialGroup: Long, initialSlot: 
         requestedMeasureMode = null
         requestedMeasureEditId = id
         tab = 2
+        measurementViewOpen = true
     }
     fun recordDueMeasurement(id: Long) {
         activity.startActivity(Intent(activity, MeasureQuickEntryActivity::class.java).apply {
             putExtra(MeasureQuickEntryActivity.MEASURE_ID, id)
-            putExtra(MeasureQuickEntryActivity.DAY, LocalDate.now().toString())
+            putExtra(MeasureQuickEntryActivity.DAY, AppDay.now().toString())
             putExtra(MeasureQuickEntryActivity.MANUAL, true)
         })
     }
@@ -262,6 +299,7 @@ fun App(activity: MainActivity, initial: Long, initialGroup: Long, initialSlot: 
             creatingGroup || editingGroup != null -> { creatingGroup = false; editingGroup = null }
             groupSelected >= 0 -> { groupSelected = -1L; selectedGroupSlot = null }
             selected >= 0 -> selected = -1L
+            measurementViewOpen -> measurementViewOpen = false
             else -> tab = 0
         }
     }
@@ -298,6 +336,29 @@ fun App(activity: MainActivity, initial: Long, initialGroup: Long, initialSlot: 
             }
         }
     }
+    fun setTrackerSharing(trackerUuid: String, enabled: Boolean) {
+        if (busy) {
+            status = "Please wait for the current data operation to finish"
+            return
+        }
+        busy = true
+        status = "Waiting for confirmation…"
+        activity.requireSensitiveAuthentication(
+            onSuccess = {
+                activity.lifecycleScope.launch {
+                    try {
+                        syncState = withContext(Dispatchers.IO) {
+                            SyncCoordinator(activity).setTrackerSharing(trackerUuid, enabled)
+                        }
+                        status = if (enabled) "Tracker sharing enabled" else "Tracker sharing disabled"
+                    } catch (e: Exception) {
+                        status = "Tracker sharing failed: ${e.message ?: e.javaClass.simpleName}"
+                    } finally { busy = false }
+                }
+            },
+            onFailure = { reason -> busy = false; status = "Tracker sharing cancelled: $reason" }
+        )
+    }
     // Quick check-ins are queued and written in tap order. Unlike backup/restore
     // operations, a score tap must never be discarded because another is saving.
     fun recordScore(id: Long, day: LocalDate, value: Int?) {
@@ -309,7 +370,10 @@ fun App(activity: MainActivity, initial: Long, initialGroup: Long, initialSlot: 
             try {
                 writeMutex.withLock {
                     withContext(Dispatchers.IO) {
-                        store.score(id, day, value)
+                        store.withTransaction {
+                            store.score(id, day, value)
+                            SyncCoordinator(activity).enqueueDailyScore(store, id, day, value)
+                        }
                         GridWidget.refresh(activity)
                     }
                 }
@@ -325,7 +389,20 @@ fun App(activity: MainActivity, initial: Long, initialGroup: Long, initialSlot: 
             try {
                 writeMutex.withLock {
                     withContext(Dispatchers.IO) {
-                        store.setSelectedItems(id, day, values)
+                        store.withTransaction {
+                            val tracker = store.trackers().firstOrNull { it.id == id }
+                            val before = tracker?.let {
+                                store.multiSelectionObservations(it.id)
+                                    .filter { row -> row.date == day && row.time == it.timesOn(day).first() }
+                                    .map { row -> row.itemIndex }.toSet()
+                            }.orEmpty()
+                            store.setSelectedItems(id, day, values)
+                            tracker?.let {
+                                SyncCoordinator(activity).enqueueMultiSelectionChange(
+                                    store, id, day, it.timesOn(day).first(), before, values
+                                )
+                            }
+                        }
                         GridWidget.refresh(activity)
                     }
                 }
@@ -341,7 +418,13 @@ fun App(activity: MainActivity, initial: Long, initialGroup: Long, initialSlot: 
             try {
                 writeMutex.withLock {
                     withContext(Dispatchers.IO) {
-                        store.recordCourseDose(id,date,slot,outcome)
+                        store.withTransaction {
+                            val before = store.courseRecords(id)[OccurrenceKey(date, slot)]?.status
+                            store.recordCourseDose(id,date,slot,outcome)
+                            SyncCoordinator(activity).enqueueCourseDose(
+                                store, id, date, slot, outcome, changed = before != outcome
+                            )
+                        }
                         Scheduler.schedule(activity)
                         GridWidget.refresh(activity)
                     }
@@ -359,7 +442,12 @@ fun App(activity: MainActivity, initial: Long, initialGroup: Long, initialSlot: 
             try {
                 writeMutex.withLock {
                     withContext(Dispatchers.IO) {
-                        store.recordDailySlot(id,day,slot,value)
+                        store.withTransaction {
+                            store.recordDailySlot(id,day,slot,value)
+                            store.trackers().firstOrNull { it.id == id }?.timesOn(day)?.getOrNull(slot)?.let { time ->
+                                SyncCoordinator(activity).enqueueDailyScoreAtTime(store, id, day, time, value)
+                            }
+                        }
                         Scheduler.schedule(activity)
                         GridWidget.refresh(activity)
                     }
@@ -377,7 +465,12 @@ fun App(activity: MainActivity, initial: Long, initialGroup: Long, initialSlot: 
             try {
                 writeMutex.withLock {
                     withContext(Dispatchers.IO) {
-                        store.recordHistoricalTime(id,day,time,value)
+                        store.withTransaction {
+                            store.recordHistoricalTime(id,day,time,value)
+                            SyncCoordinator(activity).enqueueDailyScoreAtTime(
+                                store, id, day, time, value, allowHistoricalTime = true
+                            )
+                        }
                         Scheduler.schedule(activity)
                         GridWidget.refresh(activity)
                     }
@@ -485,9 +578,7 @@ fun App(activity: MainActivity, initial: Long, initialGroup: Long, initialSlot: 
             Image(painter = painterResource(R.drawable.icon_header), contentDescription = null,
                 modifier = Modifier.size(34.dp))
             Spacer(Modifier.width(9.dp))
-            Text("EveryDayTa", modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                color = DayStyle.ink, maxLines = 1)
+            EveryDayTaHeading(Modifier.weight(1f))
             if (selected >= 0 || groupSelected >= 0 || creating || editing != null || newWizardOpen ||
                 creatingGroup || editingGroup != null || courseEditing != null || tab != 0) {
                 TextButton(onClick = {
@@ -501,16 +592,26 @@ fun App(activity: MainActivity, initial: Long, initialGroup: Long, initialSlot: 
                     courseEditing = null
                     newWizardOpen = false
                     newMenuExpanded = false
+                    measurementViewOpen = false
                     tab = 0
                 }) { Text("Home") }
             }
             if (!creating && editing == null && !newWizardOpen && !creatingGroup && editingGroup == null &&
-                courseEditing == null) {
-                FilledTonalButton(
-                    onClick = { newWizardOpen = true },
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                    modifier = Modifier.heightIn(min = 44.dp)
-                ) { Text("+ New") }
+                courseEditing == null && tab != 4) {
+                IconButton(
+                    onClick = { selected = -1L; groupSelected = -1L; measurementViewOpen = false; tab = 4 },
+                    modifier = Modifier.semantics { contentDescription = "Settings" }
+                ) {
+                    Icon(painterResource(android.R.drawable.ic_menu_preferences), contentDescription = null,
+                        tint = DayStyle.teal)
+                }
+                if (tab == 0 || tab == 2) {
+                    FilledTonalButton(
+                        onClick = { newWizardOpen = true },
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        modifier = Modifier.heightIn(min = 44.dp)
+                    ) { Text("+ New tracker") }
+                }
             }
         }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().height(3.dp))
@@ -518,8 +619,7 @@ fun App(activity: MainActivity, initial: Long, initialGroup: Long, initialSlot: 
             Surface(color = if (status.contains("failed")) Color(0xFFFDECEA) else DayStyle.paleTeal,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
                 shape = RoundedCornerShape(10.dp)) {
-                Text(status, Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall,
-                    color = if (status.contains("failed")) DayStyle.error else DayStyle.teal)
+                CopyableMessage(status, if (status.contains("failed")) DayStyle.error else DayStyle.teal)
             }
         }
         Box(Modifier.weight(1f)) {
@@ -578,6 +678,17 @@ fun App(activity: MainActivity, initial: Long, initialGroup: Long, initialSlot: 
                     initialSelectionMode = if (editing == null) requestedMeasureSelection else SelectionMode.ONE,
                     onCancel = { creating = false; editing = null },
                     existingNames = trackers.map { it.id to it.name },
+                    onDelete = editing?.let { tracker ->
+                        {
+                            runIo("Delete tracker", onSuccess = {
+                                selected = -1L
+                                editing = null
+                            }) {
+                                store.deleteTrackers(setOf(tracker.id))
+                                Unit
+                            }
+                        }
+                    },
                     onSave = { tracker ->
                         runIo("Save tracker", action = { store.save(tracker); Unit }, onSuccess = {
                             if (tracker.reminder && Build.VERSION.SDK_INT >= 33 &&
@@ -748,34 +859,152 @@ fun App(activity: MainActivity, initial: Long, initialGroup: Long, initialSlot: 
                         onOpenTracker = { selected = it }, onOpenMeasure = { openMeasureTracker(it) },
                         onEditMeasure = { editMeasureSchedule(it) },
                         onEditTracker = { id -> editing = trackers.firstOrNull { it.id == id } })
-                    2 -> MeasurementHome(store,revision,requestedMeasureMode,
+                    2 -> if (measurementViewOpen) MeasurementHome(store,revision,requestedMeasureMode,
                         onConsume={requestedMeasureMode=null},onChanged={revision++},
                         requestedScheduled=requestedMeasureScheduled,
                         requestedReminder=requestedMeasureReminder,
                         requestedSelection=requestedMeasureSelection,
                         requestedId=requestedMeasureId,onConsumeId={requestedMeasureId=-1L},
                         requestedEditId=requestedMeasureEditId,
-                        onConsumeEditId={requestedMeasureEditId=-1L})
-                    3 -> TrackerListScreen(trackers, groups, measures,
+                        onConsumeEditId={requestedMeasureEditId=-1L},
+                        onBackToTrackers={measurementViewOpen=false})
+                    else TrackerListScreen(trackers, groups, measures,
+                        syncTrackers = syncState.trackers,
                         onOpen = { groupSelected = -1L; selected = it },
                         onEdit = { tracker -> selected = -1L; groupSelected = -1L; editing = tracker },
-                        onCourse = { tracker -> selected = -1L; groupSelected = -1L; courseEditing = tracker },
                         onBulkDelete = { ids -> pendingBulkDelete = ids },
                         onCreate = { newWizardOpen = true },
                         onNewCourse = { newWizardOpen = true },
-                        onNewMeasure = { newWizardOpen = true },
+                        onNewMeasure = { openMeasureCreator() },
+                        onOpenMeasurements = { measurementViewOpen = true; tab = 2 },
                         onOpenMeasure = { openMeasureTracker(it) },
                         onEditMeasureSchedule = { editMeasureSchedule(it) },
                         onOpenGroup = { selected = -1L; groupSelected = it; selectedGroupSlot = null },
                         onNewGroup = { selected = -1L; groupSelected = -1L; creatingGroup = true },
-                        onSettings = { tab = 4 },
                         onToggleGroupPause = { group -> runIo(if (group.paused) "Resume group" else "Pause group") {
                             store.saveGroup(group.copy(paused = !group.paused), allowIncompleteCourseSchedule = true); Unit
                         } },
                         onTogglePause = { tracker -> runIo(if (tracker.paused) "Resume tracker" else "Pause tracker") {
                             store.save(tracker.copy(paused = !tracker.paused)); Unit
-                        } })
-                    else -> DataScreen(
+                        } },
+                        onToggleReminder = { tracker, enabled ->
+                            runIo(if (enabled) "Enable reminder" else "Disable reminder", onSuccess = {
+                                if (enabled && Build.VERSION.SDK_INT >= 33 &&
+                                    activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                                    android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                                    requestNotificationAccess()
+                                }
+                            }) {
+                                store.save(tracker.copy(reminder = enabled))
+                                Unit
+                            }
+                        },
+                        onToggleSync = ::setTrackerSharing)
+                    3 -> DataScreen(
+                        mode = DataScreenMode.SYNC,
+                        syncState = syncState,
+                        onConfigureSync = { input ->
+                            if (busy) {
+                                status = "Please wait for the current data operation to finish"
+                            } else {
+                                busy = true
+                                status = "Waiting for confirmation…"
+                                activity.requireSensitiveAuthentication(
+                                    onSuccess = {
+                                        activity.lifecycleScope.launch {
+                                            try {
+                                                val configured = withContext(Dispatchers.IO) {
+                                                    SyncCoordinator(activity).configureAndEnable(input, trackers.map { it.uuid })
+                                                }
+                                                syncState = configured
+                                                status = "Central connection verified and sharing enabled"
+                                                revision++
+                                            } catch (e: Exception) {
+                                                status = "Sync setup failed: ${e.message ?: e.javaClass.simpleName}"
+                                            } finally { busy = false }
+                                        }
+                                    },
+                                    onFailure = { reason -> busy = false; status = "Sync not enabled: $reason" }
+                                )
+                            }
+                        },
+                        onSyncNow = {
+                            if (busy) status = "Please wait for the current data operation to finish"
+                            else {
+                                busy = true
+                                status = "Syncing…"
+                                activity.lifecycleScope.launch {
+                                    try {
+                                        val result = withContext(Dispatchers.IO) { SyncCoordinator(activity).syncNow() }
+                                        status = result.message
+                                        syncState = withContext(Dispatchers.IO) { SyncCoordinator(activity).readUiState() }
+                                    } catch (e: Exception) {
+                                        status = "Sync failed: ${e.message ?: e.javaClass.simpleName}"
+                                    } finally { busy = false }
+                                }
+                            }
+                        },
+                        onRetryFailed = {
+                            if (busy) status = "Please wait for the current data operation to finish"
+                            else {
+                                busy = true
+                                status = "Re-queuing rejected deliveries…"
+                                activity.lifecycleScope.launch {
+                                    try {
+                                        val count = withContext(Dispatchers.IO) { SyncCoordinator(activity).retryFailed() }
+                                        syncState = withContext(Dispatchers.IO) { SyncCoordinator(activity).readUiState() }
+                                        status = "$count rejected deliveries queued for retry"
+                                    } catch (e: Exception) {
+                                        status = "Could not re-queue deliveries: ${e.message ?: e.javaClass.simpleName}"
+                                    } finally { busy = false }
+                                }
+                            }
+                        },
+                        onSetTrackerSharing = ::setTrackerSharing,
+                        onSendHistory = { trackerUuid ->
+                            if (busy) status = "Please wait for the current data operation to finish"
+                            else {
+                                busy = true
+                                status = "Waiting for confirmation…"
+                                activity.requireSensitiveAuthentication(
+                                    onSuccess = {
+                                        activity.lifecycleScope.launch {
+                                            try {
+                                                val queued = withContext(Dispatchers.IO) {
+                                                    SyncCoordinator(activity).enqueueHistory(trackerUuid)
+                                                }
+                                                syncState = withContext(Dispatchers.IO) { SyncCoordinator(activity).readUiState() }
+                                                status = "$queued historical records queued for delivery"
+                                            } catch (e: Exception) {
+                                                status = "History submission failed: ${e.message ?: e.javaClass.simpleName}"
+                                            } finally { busy = false }
+                                        }
+                                    },
+                                    onFailure = { reason -> busy = false; status = "History submission cancelled: $reason" }
+                                )
+                            }
+                        },
+                        onDisconnectSync = {
+                            if (busy) status = "Please wait for the current data operation to finish"
+                            else {
+                                busy = true
+                                activity.requireSensitiveAuthentication(
+                                    onSuccess = {
+                                        activity.lifecycleScope.launch {
+                                            try {
+                                                withContext(Dispatchers.IO) { SyncCoordinator(activity).disconnect() }
+                                                syncState = SyncUiState()
+                                                status = "Central connection removed; queued observations are blocked"
+                                                revision++
+                                            } catch (e: Exception) {
+                                                status = "Disconnect failed: ${e.message ?: e.javaClass.simpleName}"
+                                            } finally { busy = false }
+                                        }
+                                    },
+                                    onFailure = { reason -> busy = false; status = "Disconnect cancelled: $reason" }
+                                )
+                            }
+                        },
                         notificationsAvailable = notificationsAvailable,
                         remindersConfigured = trackers.any { it.reminder } || groups.any { g -> g.effectiveReminderSlots().any { it.enabled } },
                         onEnableNotifications = ::requestNotificationAccess,
@@ -812,19 +1041,71 @@ fun App(activity: MainActivity, initial: Long, initialGroup: Long, initialSlot: 
                         onImportBackup = { import.launch(arrayOf("application/json", "*/*")) },
                         onImportCsv = { csvImport.launch(arrayOf("text/csv", "text/comma-separated-values", "*/*")) }
                     )
+                    else -> DataScreen(
+                        mode = DataScreenMode.SETTINGS,
+                        syncState = syncState,
+                        onConfigureSync = { input ->
+                            status = "ODK Central setup is available from the Sync tab"
+                        },
+                        onSyncNow = { status = "Open Sync to manage ODK Central delivery" },
+                        onRetryFailed = { status = "Open Sync to manage ODK Central delivery" },
+                        onSetTrackerSharing = { _, _ -> status = "Open Sync to manage tracker sharing" },
+                        onSendHistory = { status = "Open Sync to upload past records" },
+                        onDisconnectSync = { status = "Open Sync to manage the Central connection" },
+                        notificationsAvailable = notificationsAvailable,
+                        remindersConfigured = trackers.any { it.reminder } || groups.any { g -> g.effectiveReminderSlots().any { it.enabled } },
+                        onEnableNotifications = ::requestNotificationAccess,
+                        onNotificationSettings = {
+                            activity.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName))
+                        },
+                        onTestNow = {
+                            status = if (ReminderNotifications.postTest(activity, scheduled = false))
+                                "Test notification sent" else "Notifications are blocked — check Android settings"
+                        },
+                        onTestDataEntry = {
+                            status = if (ReminderNotifications.postQuickEntryTest(activity))
+                                "Test score notification sent · no data will be saved"
+                            else "Notifications are blocked — check Android settings"
+                        },
+                        onTestBinaryEntry = {
+                            status = if (ReminderNotifications.postQuickEntryTest(activity, binary = true))
+                                "Test Done / Not done check-in sent · no data saved"
+                            else "Notifications are blocked — check Android settings"
+                        },
+                        onTestGroupEntry = {
+                            status = if (ReminderNotifications.postGroupQuickEntryTest(activity))
+                                "Three-step group test sent · no records will be saved"
+                            else "Notifications are blocked — check Android settings"
+                        },
+                        onTestScheduled = {
+                            status = if (Scheduler.scheduleTest(activity))
+                                "Test alarm set for about one minute from now (Android may delay it)"
+                            else "Could not schedule a test alarm"
+                        },
+                        onBackup = { export.launch("everydayta-backup.json") },
+                        onExportCsv = { csv.launch("everydayta.csv") },
+                        onImportBackup = { import.launch(arrayOf("application/json", "*/*")) },
+                        onImportCsv = { csvImport.launch(arrayOf("text/csv", "text/comma-separated-values", "*/*")) }
+                    )
                 }
             }
         }
-        if (!creating && editing == null && !creatingGroup && editingGroup == null && courseEditing == null) {
+        if (!creating && editing == null && !creatingGroup && editingGroup == null && courseEditing == null && tab != 4) {
             Row(Modifier.fillMaxWidth().background(DayStyle.surface)
                 .padding(horizontal = 12.dp, vertical = 5.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("Today", "History", "Explore", "Manage").forEachIndexed { i, title ->
+                listOf("Today", "Review", "Trackers", "Sync").forEachIndexed { i, title ->
                     val active = selected < 0 && groupSelected < 0 && tab == i
                     Surface(
-                        modifier = Modifier.weight(1f).height(44.dp).clickable {
-                            tab = i; selected = -1L; groupSelected = -1L
-                        },
+                        modifier = Modifier.weight(1f).height(44.dp).selectable(
+                            selected = active,
+                            role = Role.Tab,
+                            onClick = {
+                                tab = i; selected = -1L; groupSelected = -1L
+                                measurementViewOpen = false
+                            }
+                        ),
                         shape = RoundedCornerShape(14.dp),
                         color = if (active) DayStyle.paleTeal else DayStyle.surface
                     ) {
@@ -839,6 +1120,8 @@ fun App(activity: MainActivity, initial: Long, initialGroup: Long, initialSlot: 
     }
 }
 
+private data class ReviewTrackerCounts(val total: Int, val description: String)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun HistoryScreen(
@@ -847,18 +1130,35 @@ private fun HistoryScreen(
     onEditTracker: (Long) -> Unit
 ) {
     var measureHistory by remember { mutableStateOf(emptyMap<Long, List<MeasureEvent>>()) }
-    var trackerCounts by remember { mutableStateOf(emptyMap<Long, Int>()) }
+    var trackerCounts by remember { mutableStateOf(emptyMap<Long, ReviewTrackerCounts>()) }
     var expandedMeasures by remember { mutableStateOf(emptySet<Long>()) }
     LaunchedEffect(revision, measures) {
         withContext(Dispatchers.IO) {
             measureHistory = measures.associate { it.id to store.measureEvents(it.id).asReversed().take(50) }
-            trackerCounts = trackers.associate { it.id to store.entries(it.id).size }
+            trackerCounts = trackers.associate { tracker ->
+                val timed = store.timedObservations(tracker.id)
+                val multi = store.multiSelectionObservations(tracker.id)
+                    .map { it.date to it.time }.distinct().size
+                val course = store.courseRecords(tracker.id).size
+                val total = when {
+                    tracker.hasCourse -> course
+                    tracker.selectionMode == SelectionMode.MULTIPLE -> multi
+                    else -> timed.size
+                }
+                val description = when {
+                    tracker.hasCourse -> "$course course records"
+                    tracker.selectionMode == SelectionMode.MULTIPLE -> "$multi multi-select records"
+                    tracker.hasMultipleDailyTimes() -> "$total scheduled records"
+                    else -> "$total score records"
+                }
+                tracker.id to ReviewTrackerCounts(total, description)
+            }
         }
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding=PaddingValues(horizontal=18.dp, vertical=12.dp),
         verticalArrangement=Arrangement.spacedBy(10.dp)) {
         item {
-            Text("History", style=MaterialTheme.typography.headlineMedium.copy(fontWeight=FontWeight.Bold))
+            Text("Review", style=MaterialTheme.typography.headlineMedium.copy(fontWeight=FontWeight.Bold))
             Text("Past observations stay tied to the tracker and item that created them.", color=DayStyle.subdued)
         }
         if (measures.isEmpty()) item { Text("No measurement trackers yet.", color=DayStyle.subdued) }
@@ -903,13 +1203,34 @@ private fun HistoryScreen(
                 Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment=Alignment.CenterVertically) {
                     Column(Modifier.weight(1f).clickable { onOpenTracker(tracker.id) }) {
                         Text(tracker.name, fontWeight=FontWeight.SemiBold)
-                        Text("${trackerCounts[tracker.id] ?: 0} entries · open view", style=MaterialTheme.typography.bodySmall, color=DayStyle.subdued)
+                        val count = trackerCounts[tracker.id] ?: ReviewTrackerCounts(0, "0 records")
+                        Text("${count.total} records · ${count.description} · open view",
+                            style=MaterialTheme.typography.bodySmall, color=DayStyle.subdued)
                     }
                     TextButton(onClick={onEditTracker(tracker.id)}) { Text("Edit") }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun CopyableMessage(text: String, color: Color) {
+    val context = LocalContext.current
+    Text(
+        text = text,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable {
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("EveryDayTa message", text))
+                Toast.makeText(context, "Message copied", Toast.LENGTH_SHORT).show()
+            }
+            .semantics { contentDescription = "Copy message to clipboard" }
+            .padding(10.dp),
+        style = MaterialTheme.typography.bodySmall,
+        color = color
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -930,12 +1251,16 @@ fun TodayScreen(
     onOpenGroup: (Long) -> Unit = {},
     title: String = "Today", showCreate: Boolean = true
 ) {
-    var today by remember { mutableStateOf(LocalDate.now()) }
+    val context = LocalContext.current
+    var today by remember { mutableStateOf(AppDay.now()) }
     LaunchedEffect(Unit) {
         while (true) {
             delay(60_000)
-            today = LocalDate.now()
+            today = AppDay.now()
         }
+    }
+    LaunchedEffect(today) {
+        withContext(Dispatchers.IO) { Scheduler.schedule(context) }
     }
     val values by produceState(initialValue = emptyMap<Long, Int?>(), trackers, revision, today) {
         val loaded = withContext(Dispatchers.IO) { store.scoresOn(today) }
@@ -1299,16 +1624,109 @@ fun TodayScreen(
 }
 
 @Composable
+private fun TrackerSyncBadge(state: SyncTrackerState) {
+    val (label, background, foreground) = when {
+        !state.enabled -> Triple("Sync off", DayStyle.canvas, DayStyle.subdued)
+        state.rejected > 0 -> Triple("Rejected ${state.rejected}", Color(0xFFFDECEA), DayStyle.error)
+        state.blocked > 0 -> Triple("Blocked ${state.blocked}", Color(0xFFF1F1F1), DayStyle.subdued)
+        state.retryable > 0 -> Triple("Retrying ${state.retryable}", Color(0xFFFFF1DE), Color(0xFF7A4A00))
+        state.pending > 0 -> Triple("Queued ${state.pending}", Color(0xFFFFF1DE), Color(0xFF7A4A00))
+        state.acknowledged > 0 -> Triple("Synced ${state.acknowledged}", DayStyle.paleTeal, DayStyle.teal)
+        else -> Triple("Sync on", DayStyle.canvas, DayStyle.subdued)
+    }
+    Surface(
+        color = background,
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(1.dp, if (state.enabled) DayStyle.outline else DayStyle.outline)
+    ) {
+        Text(label, color = foreground, style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+            maxLines = 1)
+    }
+}
+
+@Composable
+private fun TrackerControlStrip(
+    tracker: Tracker,
+    sync: SyncTrackerState?,
+    onEdit: () -> Unit,
+    onTogglePause: () -> Unit,
+    onToggleReminder: (Boolean) -> Unit,
+    onToggleSync: (Boolean) -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        CompactTrackerToggle(
+            modifier = Modifier.weight(1f),
+            label = "Pause",
+            checked = tracker.paused,
+            onCheckedChange = { onTogglePause() },
+            contentDescription = if (tracker.paused) "Resume tracker" else "Pause tracker"
+        )
+        CompactTrackerToggle(
+            modifier = Modifier.weight(1f),
+            label = "Reminders",
+            checked = tracker.reminder,
+            onCheckedChange = onToggleReminder,
+            contentDescription = if (tracker.reminder) "Turn reminders off" else "Turn reminders on"
+        )
+        CompactTrackerToggle(
+            modifier = Modifier.weight(1f),
+            label = "Sync",
+            checked = sync?.enabled == true,
+            enabled = sync?.supported == true,
+            onCheckedChange = onToggleSync,
+            contentDescription = when {
+                sync == null -> "Sync is not connected"
+                sync.enabled -> "Turn sync off"
+                else -> "Turn sync on"
+            }
+        )
+        TextButton(onClick = onEdit, modifier = Modifier.weight(1f)) {
+            Text("Edit", maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun CompactTrackerToggle(
+    modifier: Modifier,
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    contentDescription: String,
+    enabled: Boolean = true
+) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(label, style = MaterialTheme.typography.labelSmall,
+            color = if (enabled) DayStyle.ink else DayStyle.subdued,
+            maxLines = 1)
+        Switch(
+            checked = checked,
+            enabled = enabled,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.semantics { this.contentDescription = contentDescription }
+        )
+    }
+}
+
+@Composable
 fun TrackerListScreen(
     trackers: List<Tracker>, groups: List<TrackerGroup>, measures: List<MeasureTracker>,
     onOpen: (Long) -> Unit, onCreate: () -> Unit, onNewCourse: () -> Unit,
     onNewMeasure: () -> Unit, onOpenMeasure: (Long) -> Unit,
+    onOpenMeasurements: () -> Unit = {},
     onEditMeasureSchedule: (Long) -> Unit = {},
-    onEdit: (Tracker) -> Unit, onCourse: (Tracker) -> Unit,
+    onEdit: (Tracker) -> Unit,
     onBulkDelete: (Set<Long>) -> Unit,
     onOpenGroup: (Long) -> Unit, onNewGroup: () -> Unit,
     onToggleGroupPause: (TrackerGroup) -> Unit, onTogglePause: (Tracker) -> Unit,
-    onSettings: () -> Unit = {}
+    onToggleReminder: (Tracker, Boolean) -> Unit = { _, _ -> },
+    onToggleSync: (String, Boolean) -> Unit = { _, _ -> },
+    syncTrackers: List<SyncTrackerState> = emptyList()
 ) {
     var selectionMode by remember { mutableStateOf(false) }
     val selectedIds = remember { mutableStateListOf<Long>() }
@@ -1325,7 +1743,7 @@ fun TrackerListScreen(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = onCreate, modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(13.dp)) { Text("+ New") }
-                    TextButton(onClick=onSettings) { Text("Settings") }
+                    OutlinedButton(onClick = onNewMeasure) { Text("+ Measure") }
                 }
             }
         }
@@ -1422,27 +1840,39 @@ fun TrackerListScreen(
                     if (t.id in selectedIds) selectedIds.remove(t.id) else selectedIds.add(t.id)
                 } else onOpen(t.id)
             }) {
-                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (selectionMode) Checkbox(checked = t.id in selectedIds, onCheckedChange = { checked ->
-                        if (checked && t.id !in selectedIds) selectedIds.add(t.id)
-                        if (!checked) selectedIds.remove(t.id)
-                    }) else Box(Modifier.size(42.dp).background(Color(Palettes.color(t, t.labels.size)),
-                        RoundedCornerShape(12.dp)))
-                    Spacer(Modifier.width(13.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(t.name, style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold)
-                        Text(if (t.hasCourse) "Fixed course · multiple daily entries"
-                            else if(t.hasMultipleDailyTimes()) "${t.recordingTimes().size} daily times · ${t.schedule.description()}"
-                            else "${t.labels.size} levels  ·  ${t.schedule.description()}  ·  " +
-                            (if (t.reminder) "%02d:%02d reminder".format(t.hour, t.minute)
-                            else "No reminder"), color = DayStyle.subdued,
-                            style = MaterialTheme.typography.bodySmall)
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (selectionMode) Checkbox(checked = t.id in selectedIds, onCheckedChange = { checked ->
+                            if (checked && t.id !in selectedIds) selectedIds.add(t.id)
+                            if (!checked) selectedIds.remove(t.id)
+                        }) else Box(Modifier.size(42.dp).background(Color(Palettes.color(t, t.labels.size)),
+                            RoundedCornerShape(12.dp)))
+                        Spacer(Modifier.width(13.dp))
+                        Column(Modifier.weight(1f)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(t.name, style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                val sync = syncTrackers.firstOrNull { it.uuid == t.uuid }
+                                if (sync != null && sync.supported) TrackerSyncBadge(sync)
+                            }
+                            Text(if (t.hasCourse) "Fixed course · multiple daily entries"
+                                else if(t.hasMultipleDailyTimes()) "${t.recordingTimes().size} daily times · ${t.schedule.description()}"
+                                else "${t.labels.size} levels  ·  ${t.schedule.description()}  ·  " +
+                                (if (t.reminder) "%02d:%02d reminder".format(t.hour, t.minute)
+                                else "No reminder"), color = DayStyle.subdued,
+                                style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                     if (!selectionMode) {
-                        TextButton(onClick = { onCourse(t) }) { Text(if (t.hasCourse) "Stages" else "Set course") }
-                        TextButton(onClick = { onEdit(t) }) { Text("Edit") }
-                        TextButton(onClick = { onTogglePause(t) }) { Text("Pause") }
+                        TrackerControlStrip(
+                            tracker = t,
+                            sync = syncTrackers.firstOrNull { it.uuid == t.uuid },
+                            onEdit = { onEdit(t) },
+                            onTogglePause = { onTogglePause(t) },
+                            onToggleReminder = { onToggleReminder(t, it) },
+                            onToggleSync = { onToggleSync(t.uuid, it) }
+                        )
                     }
                 }
             }
@@ -1456,30 +1886,54 @@ fun TrackerListScreen(
                         if (t.id in selectedIds) selectedIds.remove(t.id) else selectedIds.add(t.id)
                     } else onOpen(t.id)
                 }) {
-                    Row(Modifier.padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (selectionMode) Checkbox(checked = t.id in selectedIds, onCheckedChange = { checked ->
-                            if (checked && t.id !in selectedIds) selectedIds.add(t.id)
-                            if (!checked) selectedIds.remove(t.id)
-                        }) else Box(Modifier.size(34.dp).background(DayStyle.outline, RoundedCornerShape(10.dp)))
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(t.name, fontWeight = FontWeight.SemiBold, color = DayStyle.subdued)
-                            Text("History kept · no check-ins or reminders", style = MaterialTheme.typography.bodySmall,
-                                color = DayStyle.subdued)
+                    Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (selectionMode) Checkbox(checked = t.id in selectedIds, onCheckedChange = { checked ->
+                                if (checked && t.id !in selectedIds) selectedIds.add(t.id)
+                                if (!checked) selectedIds.remove(t.id)
+                            }) else Box(Modifier.size(34.dp).background(DayStyle.outline, RoundedCornerShape(10.dp)))
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(t.name, fontWeight = FontWeight.SemiBold, color = DayStyle.subdued,
+                                        modifier = Modifier.weight(1f))
+                                    val sync = syncTrackers.firstOrNull { it.uuid == t.uuid }
+                                    if (sync != null && sync.supported) TrackerSyncBadge(sync)
+                                }
+                                Text("History kept · no check-ins or reminders", style = MaterialTheme.typography.bodySmall,
+                                    color = DayStyle.subdued)
+                            }
                         }
                         if (!selectionMode) {
-                            TextButton(onClick = { onCourse(t) }) { Text(if (t.hasCourse) "Stages" else "Set course") }
-                            TextButton(onClick = { onEdit(t) }) { Text("Edit") }
-                            TextButton(onClick = { onTogglePause(t) }) { Text("Resume") }
+                            TrackerControlStrip(
+                                tracker = t,
+                                sync = syncTrackers.firstOrNull { it.uuid == t.uuid },
+                                onEdit = { onEdit(t) },
+                                onTogglePause = { onTogglePause(t) },
+                                onToggleReminder = { onToggleReminder(t, it) },
+                                onToggleSync = { onToggleSync(t.uuid, it) }
+                            )
                         }
                     }
                 }
             }
         }
-        if (measures.isNotEmpty() && !selectionMode) {
+        if (!selectionMode) {
             item {
-                Text("Measurements & counters", fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.titleMedium)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Measurements", fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.titleMedium)
+                        Text("Numbers, counts and events", style = MaterialTheme.typography.bodySmall,
+                            color = DayStyle.subdued)
+                    }
+                    TextButton(onClick = onOpenMeasurements) { Text("Open") }
+                }
+            }
+            if (measures.isEmpty()) item {
+                Text("No measurements yet. Use + Measure to create one.",
+                    color = DayStyle.subdued, style = MaterialTheme.typography.bodySmall)
             }
             items(measures, key = { "measure_${it.id}" }) { measurement ->
                 DayPanel(Modifier.fillMaxWidth().clickable { onOpenMeasure(measurement.id) }) {
@@ -1494,7 +1948,7 @@ fun TrackerListScreen(
                                 MeasureMode.EVENT -> "Event logger"
                             } + (if(measurement.scheduled)
                                 " · ${measurement.dailyTimes.joinToString(", ")} · ${measurement.schedule.description()}"
-                                else " · ad hoc"), color = DayStyle.subdued,
+                                else " · ad hoc") + " · Central sync unavailable", color = DayStyle.subdued,
                                 style = MaterialTheme.typography.bodySmall,
                                 maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
@@ -1507,27 +1961,52 @@ fun TrackerListScreen(
         }
     }
 }
+enum class DataScreenMode { SETTINGS, SYNC }
+
 @Composable
 fun DataScreen(
+    syncState: SyncUiState,
+    onConfigureSync: (SyncSetupInput) -> Unit,
+    onSyncNow: () -> Unit,
+    onRetryFailed: () -> Unit,
+    onSetTrackerSharing: (String, Boolean) -> Unit,
+    onSendHistory: (String) -> Unit,
+    onDisconnectSync: () -> Unit,
     notificationsAvailable: Boolean, remindersConfigured: Boolean,
     onEnableNotifications: () -> Unit, onNotificationSettings: () -> Unit,
     onTestNow: () -> Unit, onTestScheduled: () -> Unit,
     onTestDataEntry: () -> Unit, onTestBinaryEntry: () -> Unit,
     onTestGroupEntry: () -> Unit,
     onBackup: () -> Unit, onExportCsv: () -> Unit,
-    onImportBackup: () -> Unit, onImportCsv: () -> Unit
+    onImportBackup: () -> Unit, onImportCsv: () -> Unit,
+    mode: DataScreenMode = DataScreenMode.SETTINGS
 ) {
     val accessibility = LocalAccessibilityPreferences.current
+    val context = LocalContext.current
+    var screenshotsAllowed by remember(context) { mutableStateOf(ScreenshotPreferences.allows(context)) }
+    var appUserUrl by remember { mutableStateOf("") }
+    var participantId by remember { mutableStateOf("") }
+    var studyId by remember { mutableStateOf("") }
+    val qrScanner = rememberLauncherForActivityResult(ScanContract()) { result ->
+        result.contents?.let { scanned -> appUserUrl = scanned.trim() }
+    }
+    LaunchedEffect(syncState.participantId, syncState.studyId) {
+        if (syncState.participantId != null) participantId = syncState.participantId
+        if (syncState.studyId != null) studyId = syncState.studyId
+    }
     LazyColumn(Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item {
-            Text("Settings", style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold))
+            Text(if (mode == DataScreenMode.SYNC) "Sync" else "Settings",
+                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold))
             Spacer(Modifier.height(4.dp))
-            Text("Stored privately on this device. You choose what leaves it.",
+            Text(if (mode == DataScreenMode.SYNC)
+                "ODK Central delivery is separate from recording data on this device."
+                else "Stored privately on this device. You choose what leaves it.",
                 color = DayStyle.subdued)
         }
-        item {
+        if (mode == DataScreenMode.SETTINGS) item {
         DayPanel(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Accessibility", style = MaterialTheme.typography.titleMedium,
@@ -1566,7 +2045,134 @@ fun DataScreen(
             }
         }
     }
-        item {
+        if (mode == DataScreenMode.SETTINGS) item {
+            DayPanel(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Privacy", style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Allow screenshots", fontWeight = FontWeight.SemiBold)
+                            Text("When on, Android screenshots, screen recordings and app previews can show EveryDayTa. " +
+                                "When off, the app protects its windows from capture.",
+                                style = MaterialTheme.typography.bodySmall, color = DayStyle.subdued)
+                        }
+                        Switch(
+                            checked = screenshotsAllowed,
+                            onCheckedChange = { allowed ->
+                                ScreenshotPreferences.setAllows(context, allowed)
+                                screenshotsAllowed = allowed
+                                (context as? FragmentActivity)?.applyScreenshotProtection()
+                            }
+                        )
+                    }
+                    Text(if (screenshotsAllowed) "Screenshots are allowed on this device."
+                        else "Screenshots are protected on this device.",
+                        style = MaterialTheme.typography.bodySmall, color = DayStyle.subdued)
+                }
+            }
+        }
+        if (mode == DataScreenMode.SYNC) item {
+            DayPanel(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Central sync", style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold)
+                    Text("Automatic Central delivery covers ordinary score, multi-select and fixed-course trackers. " +
+                        "Measurements remain local until their variable-value contract is published.",
+                        color = DayStyle.subdued, style = MaterialTheme.typography.bodySmall)
+                    if (syncState.configured) {
+                        Text("Connected to ${syncState.provider?.name?.replace('_', ' ')} · ${syncState.serverUrl}",
+                            color = DayStyle.ink)
+                        Text("Participant ${syncState.participantId ?: "—"} · study ${syncState.studyId ?: "—"}",
+                            color = DayStyle.subdued, style = MaterialTheme.typography.bodySmall)
+                        Text(if (syncState.globalSharingEnabled)
+                            "Sharing is enabled for the daily trackers that existed when this connection was enabled."
+                            else "Sharing is disabled.", color = DayStyle.subdued,
+                            style = MaterialTheme.typography.bodySmall)
+                        Text("New entries are sent automatically when online. If offline, EveryDayTa keeps them locally and retries about hourly; Sync now remains available.",
+                            color = DayStyle.subdued, style = MaterialTheme.typography.bodySmall)
+                        Text("Outbox · ${syncState.pending} pending · ${syncState.retryable} retryable · " +
+                            "${syncState.permanent} rejected · ${syncState.blocked} blocked · " +
+                            "${syncState.acknowledged} acknowledged · ${syncState.superseded} superseded",
+                            color = DayStyle.subdued, style = MaterialTheme.typography.bodySmall)
+                        if (syncState.latestError != null && (syncState.retryable > 0 || syncState.permanent > 0)) {
+                            CopyableMessage("Latest delivery error: ${syncState.latestError}", DayStyle.error)
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Button(onClick = onSyncNow,
+                                enabled = syncState.globalSharingEnabled,
+                                modifier = Modifier.weight(1f)) { Text("Sync now") }
+                            OutlinedButton(onClick = onDisconnectSync,
+                                modifier = Modifier.weight(1f)) { Text("Disconnect") }
+                        }
+                        if (syncState.permanent > 0) {
+                            OutlinedButton(onClick = onRetryFailed, modifier = Modifier.fillMaxWidth()) {
+                                Text("Retry rejected deliveries")
+                            }
+                        }
+                        if (syncState.trackers.isNotEmpty()) {
+                            Text("Tracker sharing", style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold)
+                            Text("New entries sync only for trackers switched on here. History is always an explicit action.",
+                                color = DayStyle.subdued, style = MaterialTheme.typography.bodySmall)
+                            syncState.trackers.forEach { tracker ->
+                                SyncTrackerStatusCard(
+                                    tracker = tracker,
+                                    onSetSharing = onSetTrackerSharing,
+                                    onSendHistory = onSendHistory
+                                )
+                            }
+                        }
+                        Text("Reconnect below to replace the destination or participant. Central App User URLs are stored encrypted on this device.",
+                            color = DayStyle.subdued, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Button(
+                        onClick = {
+                            qrScanner.launch(ScanOptions().apply {
+                                setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                                setPrompt("Scan the ODK Central App User QR code")
+                                setBeepEnabled(false)
+                                setOrientationLocked(false)
+                            })
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Scan ODK App User QR code") }
+                    OutlinedTextField(
+                        value = appUserUrl,
+                        onValueChange = { appUserUrl = it },
+                        label = { Text("Scanned App User credential") },
+                        placeholder = { Text("Scan a QR code above") },
+                        singleLine = true,
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = participantId,
+                        onValueChange = { participantId = it },
+                        label = { Text("13-digit participant code") },
+                        placeholder = { Text("2601-0000042-02") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = studyId,
+                        onValueChange = { studyId = it },
+                        label = { Text("4-digit study ID") },
+                        placeholder = { Text("2601") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = { onConfigureSync(SyncSetupInput(appUserUrl.trim(), participantId.trim(), studyId.trim())) },
+                        enabled = appUserUrl.isNotBlank() && participantId.isNotBlank() && studyId.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text(if (syncState.configured) "Verify and replace connection" else "Verify Central and enable sharing") }
+                    Text("EveryDayTa verifies the published form before saving the connection. New observations are queued locally first; Sync now sends only the immutable queued XML.",
+                        color = DayStyle.subdued, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+        if (mode == DataScreenMode.SETTINGS) item {
             DayPanel(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Reminders & notifications", style = MaterialTheme.typography.titleMedium,
@@ -1606,7 +2212,7 @@ fun DataScreen(
                 }
             }
         }
-        item {
+        if (mode == DataScreenMode.SETTINGS) item {
             DayPanel(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Keep everything safe", style = MaterialTheme.typography.titleMedium,
@@ -1623,7 +2229,7 @@ fun DataScreen(
                 }
             }
         }
-        item {
+        if (mode == DataScreenMode.SETTINGS) item {
             DayPanel(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Work with your observations", style = MaterialTheme.typography.titleMedium,
@@ -1636,6 +2242,71 @@ fun DataScreen(
                     OutlinedButton(onClick = onImportCsv,
                         modifier = Modifier.fillMaxWidth().height(50.dp),
                         shape = RoundedCornerShape(14.dp)) { Text("Import scores from CSV") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SyncTrackerStatusCard(
+    tracker: SyncTrackerState,
+    onSetSharing: (String, Boolean) -> Unit,
+    onSendHistory: (String) -> Unit
+) {
+    DayPanel(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(tracker.name, fontWeight = FontWeight.SemiBold)
+                    Text(if (tracker.enabled) "Tracker sync on" else "Tracker sync off",
+                        color = DayStyle.subdued, style = MaterialTheme.typography.bodySmall)
+                }
+                if (tracker.supported) {
+                    Switch(
+                        checked = tracker.enabled,
+                        onCheckedChange = { onSetSharing(tracker.uuid, it) },
+                        modifier = Modifier.semantics {
+                            contentDescription = if (tracker.enabled) "Turn ${tracker.name} sync off"
+                            else "Turn ${tracker.name} sync on"
+                        }
+                    )
+                } else {
+                    Text("Local only", color = DayStyle.subdued,
+                        style = MaterialTheme.typography.labelSmall)
+                }
+            }
+            if (tracker.historyCount == 0) {
+                Text("History · no recorded records", color = DayStyle.subdued,
+                    style = MaterialTheme.typography.bodySmall)
+            } else {
+                Text("History · ${tracker.historyCount} records · " +
+                    if (tracker.historyUploaded) "fully uploaded" else "not fully uploaded",
+                    color = if (tracker.historyUploaded) DayStyle.teal else DayStyle.subdued,
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            Text("Records · ${tracker.acknowledged} synced · ${tracker.pending} queued · " +
+                "${tracker.retryable} retrying",
+                color = DayStyle.subdued, style = MaterialTheme.typography.bodySmall)
+            if (tracker.rejected > 0 || tracker.blocked > 0 || tracker.superseded > 0) {
+                Text("Delivery issues · ${tracker.rejected} rejected · ${tracker.blocked} blocked · " +
+                    "${tracker.superseded} superseded",
+                    color = if (tracker.rejected > 0) DayStyle.error else DayStyle.subdued,
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            if (tracker.historyCount > 0) {
+                if (tracker.supported && tracker.enabled) {
+                    OutlinedButton(
+                        onClick = { onSendHistory(tracker.uuid) },
+                        enabled = !tracker.historyUploaded,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (tracker.historyUploaded) "History uploaded"
+                            else "Send history (${tracker.historyCount} records)")
+                    }
+                } else {
+                    Text("Turn tracker sync on to send history.",
+                        color = DayStyle.subdued, style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -1657,11 +2328,11 @@ fun TrackerPage(
     onDelete: () -> Unit,
     onConfigureCourse: () -> Unit = {},
 ) {
-    var year by remember(t.id) { mutableIntStateOf(LocalDate.now().year) }
+    var year by remember(t.id) { mutableIntStateOf(AppDay.now().year) }
     var layout by remember(t.id) { mutableIntStateOf(2) }
-    var monthView by remember(t.id) { mutableStateOf(YearMonth.now()) }
+    var monthView by remember(t.id) { mutableStateOf(YearMonth.from(AppDay.now())) }
     var numbers by remember(t.id) { mutableStateOf(true) }
-    var chosen by remember(t.id) { mutableStateOf(LocalDate.now()) }
+    var chosen by remember(t.id) { mutableStateOf(AppDay.now()) }
     var monthDrill by remember(t.id) { mutableIntStateOf(0) }
     var confirmDelete by remember { mutableStateOf(false) }
     var shareMenuOpen by remember(t.id) { mutableStateOf(false) }
@@ -1689,8 +2360,10 @@ fun TrackerPage(
             TextButton(onClick = onTogglePause) { Text(if (t.paused) "Resume" else "Pause") }
             TextButton(onClick = onEdit) { Text("Edit") }
         }
-        Row {
-            OutlinedButton(onClick = onConfigureCourse) { Text("+ Fixed course · stages & daily times") }
+        if (t.hasCourse) {
+            Row {
+                OutlinedButton(onClick = onConfigureCourse) { Text("Edit fixed course") }
+            }
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             listOf("Weeks", "Block", "Month", "Year").forEachIndexed { index, label ->
@@ -1794,7 +2467,7 @@ fun TrackerPage(
             item {
                 DayPanel(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        val dateEditable = !t.paused && dateEntryAllowed(chosen, LocalDate.now(), t.allowPastEntries, t.allowFutureEntries)
+                        val dateEditable = !t.paused && dateEntryAllowed(chosen, AppDay.now(), t.allowPastEntries, t.allowFutureEntries)
                         Text(chosen.format(java.time.format.DateTimeFormatter.ofPattern("EEEE d MMMM yyyy", Locale.UK)),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold)
@@ -1936,7 +2609,7 @@ fun CalendarYear(
     year: Int, t: Tracker, data: Map<LocalDate, Int>, selectedData: Map<LocalDate, Set<Int>> = emptyMap(), numbers: Boolean,
     onTap: (LocalDate) -> Unit, onMonth: (Int) -> Unit
 ) {
-    val yearState = rememberLazyListState(initialFirstVisibleItemIndex = ((LocalDate.now().monthValue - 1) / 3).coerceIn(0, 3))
+    val yearState = rememberLazyListState(initialFirstVisibleItemIndex = ((AppDay.now().monthValue - 1) / 3).coerceIn(0, 3))
     LazyColumn(Modifier.fillMaxWidth().height(560.dp), state = yearState,
         verticalArrangement = Arrangement.spacedBy(18.dp)) {
         items(4) { row ->
@@ -2010,7 +2683,7 @@ fun MonthCalendar(
                                     shape = RoundedCornerShape(11.dp),
                                     color = if (selectedColors.isEmpty()) bg else Color.Transparent,
                                     border = if (chosen == date) BorderStroke(3.dp, DayStyle.teal)
-                                        else if (date == LocalDate.now()) BorderStroke(1.dp, DayStyle.teal)
+                                        else if (date == AppDay.now()) BorderStroke(1.dp, DayStyle.teal)
                                         else null
                                 ) {
                                     if (selectedColors.isNotEmpty()) {

@@ -30,12 +30,14 @@ data class Tracker(
     val retiredLabelIndices: Set<Int> = emptySet(),
     /** Current names for stable score-indexed tracked items. */
     val itemNames: List<String> = labels,
-    val selectionMode: SelectionMode = SelectionMode.ONE
+    val selectionMode: SelectionMode = SelectionMode.ONE,
+    /** Whether an unanswered scheduled occurrence can generate a missed-entry reminder. */
+    val missedReminders: Boolean = false
 )
 fun Tracker.itemNameAt(index: Int): String = itemNames.getOrNull(index) ?: labels.getOrNull(index).orEmpty()
-class Store(context:Context):SQLiteOpenHelper(context,"daygrid.db",null,22) {
+class Store(context:Context):SQLiteOpenHelper(context,"daygrid.db",null,28) {
     override fun onCreate(db:SQLiteDatabase) {
-        db.execSQL("CREATE TABLE trackers(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,labels TEXT NOT NULL,palette INTEGER NOT NULL,hour INTEGER NOT NULL,minute INTEGER NOT NULL,reminder INTEGER NOT NULL,uuid TEXT NOT NULL UNIQUE,allow_past INTEGER NOT NULL DEFAULT 1,allow_future INTEGER NOT NULL DEFAULT 0,schedule TEXT NOT NULL DEFAULT 'daily',paused INTEGER NOT NULL DEFAULT 0,reminder_message TEXT NOT NULL DEFAULT '',scale_type TEXT NOT NULL DEFAULT 'custom',daily_times TEXT NOT NULL DEFAULT '[]',retired_labels TEXT NOT NULL DEFAULT '[]',selection_mode TEXT NOT NULL DEFAULT 'ONE')")
+        db.execSQL("CREATE TABLE trackers(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,labels TEXT NOT NULL,palette INTEGER NOT NULL,hour INTEGER NOT NULL,minute INTEGER NOT NULL,reminder INTEGER NOT NULL,uuid TEXT NOT NULL UNIQUE,allow_past INTEGER NOT NULL DEFAULT 1,allow_future INTEGER NOT NULL DEFAULT 0,schedule TEXT NOT NULL DEFAULT 'daily',paused INTEGER NOT NULL DEFAULT 0,reminder_message TEXT NOT NULL DEFAULT '',scale_type TEXT NOT NULL DEFAULT 'custom',daily_times TEXT NOT NULL DEFAULT '[]',retired_labels TEXT NOT NULL DEFAULT '[]',selection_mode TEXT NOT NULL DEFAULT 'ONE',missed_reminders INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE tracker_multi_entries(tracker_id INTEGER NOT NULL,day TEXT NOT NULL,time TEXT NOT NULL,item_index INTEGER NOT NULL,recorded_at TEXT NOT NULL,PRIMARY KEY(tracker_id,day,time,item_index),FOREIGN KEY(tracker_id) REFERENCES trackers(id) ON DELETE CASCADE)")
         db.execSQL("CREATE TABLE entries(tracker_id INTEGER NOT NULL,day TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN 1 AND 11),PRIMARY KEY(tracker_id,day),FOREIGN KEY(tracker_id) REFERENCES trackers(id) ON DELETE CASCADE)")
         db.execSQL("CREATE TABLE tracker_item_names(tracker_id INTEGER NOT NULL,item_index INTEGER NOT NULL,name TEXT NOT NULL,PRIMARY KEY(tracker_id,item_index),FOREIGN KEY(tracker_id) REFERENCES trackers(id) ON DELETE CASCADE)")
@@ -45,6 +47,7 @@ class Store(context:Context):SQLiteOpenHelper(context,"daygrid.db",null,22) {
         createDailySlotTables(db)
         createDailyScheduleTables(db)
         createMeasurementTables(db)
+        createSyncTables(db)
     }
     private fun createCourseTables(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS fixed_courses(tracker_id INTEGER PRIMARY KEY,plan TEXT NOT NULL,FOREIGN KEY(tracker_id) REFERENCES trackers(id) ON DELETE CASCADE)")
@@ -60,6 +63,19 @@ class Store(context:Context):SQLiteOpenHelper(context,"daygrid.db",null,22) {
         // Actual scheduled time, not a mutable quadrant index, identifies a record.
         db.execSQL("CREATE TABLE IF NOT EXISTS daily_timed_scores(tracker_id INTEGER NOT NULL,day TEXT NOT NULL,time TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN 1 AND 11),recorded_at TEXT NOT NULL DEFAULT '',PRIMARY KEY(tracker_id,day,time),FOREIGN KEY(tracker_id) REFERENCES trackers(id) ON DELETE CASCADE)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_daily_timed_day ON daily_timed_scores(day)")
+    }
+    private fun createSyncTables(db:SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS sync_local_identity(id INTEGER PRIMARY KEY CHECK(id=1),user_uuid TEXT NOT NULL,installation_uuid TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS sync_connections(connection_uuid TEXT PRIMARY KEY,provider TEXT NOT NULL,server_url TEXT NOT NULL,form_id TEXT NOT NULL,form_version TEXT NOT NULL,compatible INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL,removed_at TEXT)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS sync_enrolments(enrolment_uuid TEXT PRIMARY KEY,connection_uuid TEXT NOT NULL,user_uuid TEXT NOT NULL,installation_uuid TEXT NOT NULL,participant_id TEXT NOT NULL,study_id TEXT NOT NULL,consent_scope TEXT NOT NULL,consent_granted_at TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1,global_sharing INTEGER NOT NULL DEFAULT 0,FOREIGN KEY(connection_uuid) REFERENCES sync_connections(connection_uuid))")
+        db.execSQL("CREATE TABLE IF NOT EXISTS sync_tracker_permissions(tracker_uuid TEXT PRIMARY KEY,sharing_enabled INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS sync_record_heads(record_uuid TEXT PRIMARY KEY,revision INTEGER NOT NULL CHECK(revision>0),updated_at TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS sync_missed_occurrences(record_uuid TEXT PRIMARY KEY,tracker_uuid TEXT NOT NULL,day TEXT NOT NULL,scheduled_time TEXT NOT NULL,created_at TEXT NOT NULL,resolved_at TEXT)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_sync_missed_day ON sync_missed_occurrences(day,resolved_at)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS sync_outbox(event_uuid TEXT PRIMARY KEY,record_uuid TEXT,tracker_uuid TEXT,record_type TEXT NOT NULL,consent_scope TEXT,payload TEXT NOT NULL,connection_uuid TEXT NOT NULL,enrolment_uuid TEXT NOT NULL,state TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,next_attempt_at TEXT,last_error TEXT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,FOREIGN KEY(connection_uuid) REFERENCES sync_connections(connection_uuid),FOREIGN KEY(enrolment_uuid) REFERENCES sync_enrolments(enrolment_uuid))")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_sync_outbox_ready ON sync_outbox(state,next_attempt_at,created_at)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS sync_audit_events(event_uuid TEXT PRIMARY KEY,event_type TEXT NOT NULL,tracker_uuid TEXT,scope TEXT,connection_uuid TEXT,enrolment_uuid TEXT,created_at TEXT NOT NULL,delivered INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_sync_audit_created ON sync_audit_events(created_at)")
     }
     override fun onConfigure(db:SQLiteDatabase) { super.onConfigure(db); db.setForeignKeyConstraintsEnabled(true) }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int) {
@@ -231,14 +247,27 @@ class Store(context:Context):SQLiteOpenHelper(context,"daygrid.db",null,22) {
             if ("item_ids" !in eventColumns)
                 db.execSQL("ALTER TABLE measure_events ADD COLUMN item_ids TEXT NOT NULL DEFAULT '[]'")
         }
+        if (oldVersion < 24) createSyncTables(db)
+        else if (oldVersion < 25) db.execSQL("ALTER TABLE sync_outbox ADD COLUMN tracker_uuid TEXT")
+        if (oldVersion >= 24 && oldVersion < 26) db.execSQL("ALTER TABLE sync_outbox ADD COLUMN consent_scope TEXT")
+        if (oldVersion < 27) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS sync_missed_occurrences(record_uuid TEXT PRIMARY KEY,tracker_uuid TEXT NOT NULL,day TEXT NOT NULL,scheduled_time TEXT NOT NULL,created_at TEXT NOT NULL,resolved_at TEXT)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_sync_missed_day ON sync_missed_occurrences(day,resolved_at)")
+        }
+        if (oldVersion < 28) {
+            db.execSQL("ALTER TABLE trackers ADD COLUMN missed_reminders INTEGER NOT NULL DEFAULT 0")
+            // Preserve the old behaviour for existing scheduled reminders while
+            // allowing users to turn missed-entry alerts off independently.
+            db.execSQL("UPDATE trackers SET missed_reminders=reminder")
+        }
     }
     fun trackers():List<Tracker> {
         val names=mutableMapOf<Long,MutableMap<Int,String>>()
         readableDatabase.rawQuery("SELECT tracker_id,item_index,name FROM tracker_item_names",null).use { c ->
             while(c.moveToNext()) names.getOrPut(c.getLong(0)){mutableMapOf()}[c.getInt(1)]=c.getString(2)
         }
-        val result=mutableListOf<Tracker>(); readableDatabase.rawQuery("SELECT id,name,labels,palette,hour,minute,reminder,uuid,allow_past,allow_future,schedule,paused,reminder_message,scale_type,EXISTS(SELECT 1 FROM fixed_courses WHERE tracker_id=trackers.id),daily_times,retired_labels,selection_mode FROM trackers ORDER BY id",null).use { c -> while(c.moveToNext()) { val a=JSONArray(c.getString(2)); val retired=JSONArray(c.getString(16)); val labels=(0 until a.length()).map { a.getString(it) }; result+=Tracker(c.getLong(0),c.getString(1),labels,c.getInt(3),c.getInt(4),c.getInt(5),c.getInt(6)==1,c.getString(7),c.getInt(8)==1,c.getInt(9)==1,RecordingSchedule.decode(c.getString(10)),c.getInt(11)!=0,c.getString(12),c.getString(13),c.getInt(14)!=0,(0 until JSONArray(c.getString(15)).length()).map { i ->
-            LocalTime.parse(JSONArray(c.getString(15)).getString(i)) }, retiredLabelIndices=(0 until retired.length()).map { retired.getInt(it) }.toSet(), itemNames=labels.indices.map { names[c.getLong(0)]?.get(it) ?: labels[it] }, selectionMode=runCatching { SelectionMode.valueOf(c.getString(17)) }.getOrDefault(SelectionMode.ONE)) } };return result.map { it.copy(scheduleHistory = dailyScheduleHistory(it.id)) } }
+        val result=mutableListOf<Tracker>(); readableDatabase.rawQuery("SELECT id,name,labels,palette,hour,minute,reminder,uuid,allow_past,allow_future,schedule,paused,reminder_message,scale_type,EXISTS(SELECT 1 FROM fixed_courses WHERE tracker_id=trackers.id),daily_times,retired_labels,selection_mode,missed_reminders FROM trackers ORDER BY id",null).use { c -> while(c.moveToNext()) { val a=JSONArray(c.getString(2)); val retired=JSONArray(c.getString(16)); val labels=(0 until a.length()).map { a.getString(it) }; result+=Tracker(c.getLong(0),c.getString(1),labels,c.getInt(3),c.getInt(4),c.getInt(5),c.getInt(6)==1,c.getString(7),c.getInt(8)==1,c.getInt(9)==1,RecordingSchedule.decode(c.getString(10)),c.getInt(11)!=0,c.getString(12),c.getString(13),c.getInt(14)!=0,(0 until JSONArray(c.getString(15)).length()).map { i ->
+            LocalTime.parse(JSONArray(c.getString(15)).getString(i)) }, retiredLabelIndices=(0 until retired.length()).map { retired.getInt(it) }.toSet(), itemNames=labels.indices.map { names[c.getLong(0)]?.get(it) ?: labels[it] }, selectionMode=runCatching { SelectionMode.valueOf(c.getString(17)) }.getOrDefault(SelectionMode.ONE), missedReminders=c.getInt(18)!=0) } };return result.map { it.copy(scheduleHistory = dailyScheduleHistory(it.id)) } }
     fun save(t: Tracker): Long {
         require(ScaleSemantics.valid(t.scaleType,t.labels)) { "Scale type and labels do not match" }
         require(t.name.isNotBlank() && t.name.length <= 200 && t.labels.size in 2..11 &&
@@ -286,6 +315,7 @@ class Store(context:Context):SQLiteOpenHelper(context,"daygrid.db",null,22) {
             put("daily_times",JSONArray(t.dailyTimes.map{it.toString()}).toString())
             put("retired_labels",JSONArray(t.retiredLabelIndices.sorted()).toString())
             put("selection_mode",t.selectionMode.name)
+            put("missed_reminders",if(t.missedReminders)1 else 0)
         }
         val db=writableDatabase
         val outerTransaction=db.inTransaction()
@@ -308,7 +338,7 @@ class Store(context:Context):SQLiteOpenHelper(context,"daygrid.db",null,22) {
                 (previous.schedule != t.schedule || previous.recordingTimes() != t.recordingTimes())) {
                 // Today's ad-hoc change replaces today's definition; prior days stay intact.
                 db.execSQL("INSERT OR REPLACE INTO tracker_schedule_history VALUES(?,?,?,?)",
-                    arrayOf(id,LocalDate.now().toString(),t.schedule.encode(),
+                    arrayOf(id,AppDay.now().toString(),t.schedule.encode(),
                         JSONArray(t.recordingTimes().map { it.toString() }).toString()))
             }
             if (previous != null && previous.selectionMode != t.selectionMode) {
@@ -391,7 +421,7 @@ class Store(context:Context):SQLiteOpenHelper(context,"daygrid.db",null,22) {
         if (!fromImport) {
             require(!tracker.hasCourse) { "Use the course schedule to record individual occurrences" }
             require(!tracker.paused) { "Resume this tracker before recording entries" }
-            require(dateEntryAllowed(day,LocalDate.now(),tracker.allowPastEntries,tracker.allowFutureEntries)) {
+            require(dateEntryAllowed(day,AppDay.now(),tracker.allowPastEntries,tracker.allowFutureEntries)) {
                 "Entry is disabled for this date in tracker settings"
             }
         }
@@ -437,20 +467,22 @@ class Store(context:Context):SQLiteOpenHelper(context,"daygrid.db",null,22) {
         require(tracker.selectionMode == SelectionMode.MULTIPLE) { "Tracker is set to select multiple items" }
         require(!tracker.hasCourse) { "This is a fixed course, not a multi-select tracker" }
         require(!tracker.paused) { "Resume this tracker before recording entries" }
-        require(dateEntryAllowed(day,LocalDate.now(),tracker.allowPastEntries,tracker.allowFutureEntries)) {
+        require(dateEntryAllowed(day,AppDay.now(),tracker.allowPastEntries,tracker.allowFutureEntries)) {
             "Entry is disabled for this date in tracker settings"
         }
         require(time in tracker.timesOn(day)) { "Unscheduled daily time" }
         require(selected.size <= SelectionMode.MAX_ITEMS_PER_OCCURRENCE) { "Select up to ${SelectionMode.MAX_ITEMS_PER_OCCURRENCE} items per occurrence" }
         require(selected.all { it in tracker.labels.indices && it !in tracker.retiredLabelIndices }) { "Invalid tracked item" }
-        val db=writableDatabase; db.beginTransaction()
+        val db=writableDatabase
+        val owner = !db.inTransaction()
+        if (owner) db.beginTransaction()
         try {
             db.delete("tracker_multi_entries","tracker_id=? AND day=? AND time=?",arrayOf(id.toString(),day.toString(),time.toString()))
             selected.forEach { index -> db.insertOrThrow("tracker_multi_entries",null,android.content.ContentValues().apply {
                 put("tracker_id",id);put("day",day.toString());put("time",time.toString());put("item_index",index);put("recorded_at",java.time.Instant.now().toString())
             }) }
-            db.setTransactionSuccessful()
-        } finally { db.endTransaction() }
+            if (owner) db.setTransactionSuccessful()
+        } finally { if (owner) db.endTransaction() }
     }
     fun backup():String {
         val root = JSONObject().put("format", "everydayta-v12").put("measurements",measurementBackup())
@@ -462,6 +494,7 @@ class Store(context:Context):SQLiteOpenHelper(context,"daygrid.db",null,22) {
                 .put("itemNames",JSONArray(t.itemNames))
                 .put("selectionMode",t.selectionMode.name)
                 .put("hour",t.hour).put("minute",t.minute).put("reminder",t.reminder)
+                .put("missedReminders",t.missedReminders)
                 .put("allowPastEntries",t.allowPastEntries).put("allowFutureEntries",t.allowFutureEntries)
                 .put("schedule",t.schedule.encode()).put("paused",t.paused)
                 .put("reminderMessage",t.reminderMessage).put("scaleType",t.scaleType)
@@ -561,6 +594,7 @@ class Store(context:Context):SQLiteOpenHelper(context,"daygrid.db",null,22) {
                 (0 until labels.length()).map { labels.getString(it) })) { "Invalid score-scale metadata" }
             require(o.getInt("palette") in Palettes.names.indices && o.getInt("hour") in 0..23 && o.getInt("minute") in 0..59)
             o.getBoolean("reminder")
+            require(!o.has("missedReminders") || o.get("missedReminders") is Boolean)
             if (o.has("schedule")) RecordingSchedule.decode(o.getString("schedule"))
             require(!o.has("paused") || o.get("paused") is Boolean)
             require(!o.has("reminderMessage") || (o.get("reminderMessage") is String && o.getString("reminderMessage").length<=240))
@@ -690,6 +724,7 @@ class Store(context:Context):SQLiteOpenHelper(context,"daygrid.db",null,22) {
                     (0 until labels.length()).map { labels.getString(it).trim() }),
                 dailyTimes = dailyTimesFromBackup(o), itemNames = itemNames,
                 selectionMode = runCatching { SelectionMode.valueOf(o.optString("selectionMode", "ONE")) }.getOrDefault(SelectionMode.ONE),
+                missedReminders = o.optBoolean("missedReminders", o.optBoolean("reminder", false)),
                 retiredLabelIndices = if (o.has("retiredLabelIndices")) {
                     val retired=o.getJSONArray("retiredLabelIndices")
                     (0 until retired.length()).map { retired.getInt(it) }.toSet()
@@ -866,7 +901,7 @@ class Store(context:Context):SQLiteOpenHelper(context,"daygrid.db",null,22) {
                     else -> changed++
                 }
             }
-            if (!dateEntryAllowed(r.day,LocalDate.now(),r.tracker.allowPastEntries,
+            if (!dateEntryAllowed(r.day,AppDay.now(),r.tracker.allowPastEntries,
                 r.tracker.allowFutureEntries)) outside++
         }
         return CsvPreview(0,inserted,changed,unchanged,outside)
@@ -1004,7 +1039,7 @@ class Store(context:Context):SQLiteOpenHelper(context,"daygrid.db",null,22) {
             val allowPast = t?.allowPastEntries ?: true
             val allowFuture = t?.allowFutureEntries ?: false
             outsideDatePolicy += rows.count { (day, _, _) ->
-                !dateEntryAllowed(day, LocalDate.now(), allowPast, allowFuture)
+                !dateEntryAllowed(day, AppDay.now(), allowPast, allowFuture)
             }
             rows.forEach{(day,score,_)->when(old[day]){null->inserted++;score->unchanged++;else->changed++}}
         }

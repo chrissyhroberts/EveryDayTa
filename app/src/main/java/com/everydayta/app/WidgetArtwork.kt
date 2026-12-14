@@ -133,7 +133,7 @@ object WidgetArtwork {
                 else -> emptyList()
             }
             cell(canvas, x, y, square, square, colors, paint)
-            if (date == LocalDate.now()) {
+            if (date == AppDay.now()) {
                 paint.color = TEAL
                 paint.style = Paint.Style.STROKE
                 paint.strokeWidth = max(1f, square * .055f)

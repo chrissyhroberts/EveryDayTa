@@ -68,6 +68,8 @@ object ReminderNotifications {
     private const val TEST_ENTRY_ID = 0x45DC
     private const val TEST_GROUP_TAG = "demo-group-quick-entry"
     private const val TEST_GROUP_ID = 0x45DD
+    private const val MISSED_TAG = "missed:week"
+    private const val MISSED_ID = 0x45DE
 
     fun ensureChannel(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java)
@@ -166,7 +168,7 @@ object ReminderNotifications {
             .setData(Uri.parse("everydayta://demo-group-open/${state.session}/${state.step}"))
             .putExtra(QuickCheckIn.EXTRA_GROUP, -1L)
             .putExtra(QuickCheckIn.EXTRA_TRACKER, state.tracker.id)
-            .putExtra(QuickCheckIn.EXTRA_DAY, LocalDate.now().toString())
+            .putExtra(QuickCheckIn.EXTRA_DAY, AppDay.now().toString())
             .putExtra(QuickCheckIn.EXTRA_DEMO, true)
             .putExtra(DemoCheckIn.EXTRA_GROUP_DEMO, true)
             .putExtra(DemoCheckIn.EXTRA_GROUP_SESSION, state.session)
@@ -187,12 +189,12 @@ object ReminderNotifications {
         val key = "${groupId}/${Uri.encode(slotId ?: "individual")}/$trackerId/${dailySlot ?: -1}"
         val launch = Intent(context, QuickEntryActivity::class.java)
             .setAction("com.everydayta.app.OPEN_QUICK")
-            .setData(Uri.parse("everydayta://quick-open/$key/${LocalDate.now()}"))
+            .setData(Uri.parse("everydayta://quick-open/$key/${AppDay.now()}"))
             .putExtra(QuickCheckIn.EXTRA_GROUP, groupId)
             .putExtra(QuickCheckIn.EXTRA_SLOT, slotId)
             .putExtra(QuickCheckIn.EXTRA_TRACKER, trackerId)
             .putExtra(QuickCheckIn.EXTRA_DAILY_SLOT, dailySlot ?: -1)
-            .putExtra(QuickCheckIn.EXTRA_DAY, LocalDate.now().toString())
+            .putExtra(QuickCheckIn.EXTRA_DAY, AppDay.now().toString())
             .putExtra(QuickCheckIn.EXTRA_DEMO, DemoCheckIn.trackerFor(trackerId) != null)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
         return PendingIntent.getActivity(context, 0, launch,
@@ -207,7 +209,7 @@ object ReminderNotifications {
         if (!isAvailable(context) || missing == 0) return false
         // Resolve the current pending member: the notification itself becomes the mini check-in.
         val (ordinary,measurement)=Store(context).use {db ->
-            QuickCheckIn.current(db,group.id,slot.id,-1L,LocalDate.now().toString())?.items.orEmpty() to
+            QuickCheckIn.current(db,group.id,slot.id,-1L,AppDay.now().toString())?.items.orEmpty() to
                 db.groupMeasurePending(group.id,slot.id)
         }
         val first=ordinary.firstOrNull()?.tracker?.name ?: measurement.firstOrNull()?.first?.name ?: return false
@@ -232,10 +234,10 @@ object ReminderNotifications {
     private fun openGroupMeasurement(context:Context,groupId:Long,slotId:String):PendingIntent {
         val launch=Intent(context,MeasureQuickEntryActivity::class.java)
             .setAction("com.everydayta.app.OPEN_GROUP_MEASUREMENT")
-            .setData(Uri.parse("everydayta://measure-group/$groupId/${Uri.encode(slotId)}/${LocalDate.now()}"))
+            .setData(Uri.parse("everydayta://measure-group/$groupId/${Uri.encode(slotId)}/${AppDay.now()}"))
             .putExtra(MeasureQuickEntryActivity.GROUP_ID,groupId)
             .putExtra(MeasureQuickEntryActivity.SLOT_ID,slotId)
-            .putExtra(MeasureQuickEntryActivity.DAY,LocalDate.now().toString())
+            .putExtra(MeasureQuickEntryActivity.DAY,AppDay.now().toString())
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
         return PendingIntent.getActivity(context,0,launch,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -267,7 +269,7 @@ object ReminderNotifications {
     fun refreshMeasurementGroup(context:Context,db:Store,groupId:Long,slotId:String?) {
         val group=db.groups().firstOrNull{it.id==groupId}?:return
         val slot=group.effectiveReminderSlots().firstOrNull{it.id==slotId}?:return
-        val today=LocalDate.now()
+        val today=AppDay.now()
         val groups=db.groups();val trackers=db.trackers();val scores=db.scoresOn(today)
         val plans=trackers.filter{it.hasCourse && it.id in slot.trackerIds}
             .mapNotNull{ t-> db.fixedCourse(t.id)?.let{t.id to it}}.toMap()
@@ -342,7 +344,7 @@ object ReminderNotifications {
     fun postTracker(context: Context, tracker: Tracker): Boolean {
         if (!isAvailable(context) || tracker.paused) return false
         val state = Store(context).use {
-            QuickCheckIn.current(it, -1L, null, tracker.id, LocalDate.now().toString())
+            QuickCheckIn.current(it, -1L, null, tracker.id, AppDay.now().toString())
         } ?: return false
         if (state.items.isEmpty()) return false
         val message = tracker.reminderMessage.ifBlank { "Your scheduled check-in" }
@@ -361,6 +363,58 @@ object ReminderNotifications {
         return true
     }
 
+    fun postMissedSummary(context: Context, missed: List<MissedOccurrence>): Boolean {
+        if (missed.isEmpty() || !isAvailable(context)) return false
+        val names = Store(context).use { db ->
+            val trackers = db.trackers().associateBy { it.uuid }
+            missed.mapNotNull { trackers[it.trackerUuid]?.name }.distinct()
+        }
+        val count = missed.size
+        val summary = if (names.isEmpty()) "$count missed check-ins from the last week"
+        else "$count missed check-ins · ${names.take(3).joinToString(", ")}" +
+            if (names.size > 3) " and more" else ""
+        val open = PendingIntent.getActivity(
+            context, MISSED_ID,
+            Intent(context, MainActivity::class.java)
+                .putExtra("open_tab", 1)
+                .setData(Uri.parse("everydayta://missed/${AppDay.now()}"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        context.getSystemService(NotificationManager::class.java).notify(
+            MISSED_TAG, MISSED_ID,
+            Notification.Builder(context, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle("Missed entries to catch up")
+                .setContentText(summary)
+                .setStyle(Notification.BigTextStyle().bigText(
+                    "$summary\nOpen Review to review and record the correct day."))
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setPublicVersion(Notification.Builder(context, CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_notification)
+                    .setContentTitle("EveryDayTa missed entries")
+                    .setContentText("Open EveryDayTa to review missed entries")
+                    .build())
+                .build()
+        )
+        return true
+    }
+
+    fun clearScheduledReminders(context: Context) {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val trackerIds = Store(context).use { db -> db.trackers().map { it.id.toInt() }.toSet() }
+        manager.activeNotifications.forEach { status ->
+            val tag = status.tag.orEmpty()
+            val isIndividual = status.tag == null && status.id in trackerIds
+            val isScheduled = isIndividual || tag.startsWith("group:") || tag.startsWith("daily-slot:") ||
+                tag.startsWith("course:") || tag.startsWith("measure:")
+            if (isScheduled) manager.cancel(status.tag, status.id)
+        }
+    }
+
 }
 
 object Scheduler {
@@ -371,7 +425,10 @@ object Scheduler {
     const val ACTION_COURSE = "com.everydayta.app.ACTION_COURSE_REMINDER"
     const val ACTION_MEASURE = "com.everydayta.app.ACTION_MEASUREMENT_REMINDER"
     const val ACTION_DAILY_SLOT = "com.everydayta.app.ACTION_DAILY_SLOT_REMINDER"
+    const val ACTION_APP_DAY_ROLLOVER = "com.everydayta.app.ACTION_APP_DAY_ROLLOVER"
     private const val TEST_REQUEST_CODE = 0x45DB
+    private const val ROLLOVER_REQUEST_CODE = 0x45DF
+    private const val LAST_ROLLOVER_DAY = "last_app_day_rollover"
 
     /** Prefer punctual reminders when Android grants exact-alarm access; retain a
      * working inexact fallback on devices that restrict that permission. */
@@ -380,6 +437,46 @@ object Scheduler {
             alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pending)
         } else {
             alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pending)
+        }
+    }
+
+    private fun scheduleAppDayRollover(context: Context, now: ZonedDateTime) {
+        val intent = Intent(context, ReminderReceiver::class.java).setAction(ACTION_APP_DAY_ROLLOVER)
+        val pending = PendingIntent.getBroadcast(
+            context, ROLLOVER_REQUEST_CODE, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        setReminderAlarm(context.getSystemService(AlarmManager::class.java),
+            AppDay.nextRollover(now).toInstant().toEpochMilli(), pending)
+    }
+
+    private fun processAppDayBoundary(context: Context, now: ZonedDateTime) {
+        val currentDay = AppDay.forTime(now)
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val last = prefs.getString(LAST_ROLLOVER_DAY, null)?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() }
+        val start = last?.plusDays(1) ?: currentDay.minusDays(1)
+        var day = start
+        var crossedBoundary = false
+        while (day.isBefore(currentDay)) {
+            Store(context).use { db -> MissedEntryManager.markForDay(db, day) }
+            day = day.plusDays(1)
+            crossedBoundary = true
+        }
+        prefs.edit().putString(LAST_ROLLOVER_DAY, currentDay.minusDays(1).toString()).apply()
+        if (crossedBoundary) {
+            ReminderNotifications.clearScheduledReminders(context)
+        }
+        val missed = Store(context).use { db ->
+            val enabled = db.trackers().filter { MissedEntryManager.eligible(it) }
+                .map { it.uuid }.toSet()
+            MissedOccurrenceRepository(db).unresolvedBetween(currentDay.minusDays(7), currentDay.minusDays(1))
+                .filter { it.trackerUuid in enabled }
+        }
+        if (missed.isNotEmpty()) {
+            runCatching { SyncCoordinator(context).enqueueMissedEntries(currentDay.minusDays(7), currentDay.minusDays(1)) }
+            ReminderNotifications.postMissedSummary(context, missed)
+        } else {
+            context.getSystemService(NotificationManager::class.java).cancel("missed:week", 0x45DE)
         }
     }
 
@@ -439,15 +536,18 @@ object Scheduler {
         val alarm=context.getSystemService(AlarmManager::class.java)
         alarm.cancel(pending)
         if(!measure.scheduled || !measure.reminder || measure.paused || covered || time !in measure.dailyTimes)return
-        val completed=Store(context).use {db->db.measureCompleted(measure.id,now.toLocalDate())}
+        val appDay = AppDay.forTime(now)
+        val completed=Store(context).use {db->db.measureCompleted(measure.id,appDay)}
         val target=nextDueReminder(now,time.hour,time.minute){day->
-            measure.schedule.dueOn(day) && (day!=now.toLocalDate() || time !in completed)
+            measure.schedule.dueOn(day) && (day!=appDay || time !in completed)
         }
         if(target!=null)setReminderAlarm(alarm,target.toInstant().toEpochMilli(),pending)
     }
 
     /** Reconcile all reminder alarms on data edits, launch, reboot and time-zone change. */
     fun schedule(context: Context) {
+        val now = ZonedDateTime.now()
+        processAppDayBoundary(context, now)
         val (active, groups) = Store(context).use { it.trackers() to it.groups() }
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val groupIds = groups.map { it.id }.toSet()
@@ -486,7 +586,6 @@ object Scheduler {
             .forEach { cancel(context, it) }
         prefs.edit().putStringSet("ids", ids.map { it.toString() }.toSet()).apply()
 
-        val now = ZonedDateTime.now()
         val covered = coveredIndividualTrackerIds(groups)
         active.forEach { tracker -> scheduleTracker(context, tracker, now, tracker.id in covered) }
         // Multi-time trackers use one alarm per daily slot, not the legacy one-per-day alarm.
@@ -537,6 +636,7 @@ object Scheduler {
         val measureCovered=coveredIndividualMeasureIds(groups)
         measurements.forEach{m->m.dailyTimes.forEach {time->scheduleMeasure(context,m,time,now,m.id in measureCovered)}}
         groups.forEach { group -> scheduleGroup(context, group, now) }
+        scheduleAppDayRollover(context, now)
     }
 
     /** Schedule only the delivered reminder; rescheduling all would cancel other trackers'
@@ -630,7 +730,7 @@ object Scheduler {
             }
         }
         if(target!=null) {
-            val scheduled=intent.putExtra("daily_day",target.toLocalDate().toString())
+            val scheduled=intent.putExtra("daily_day",AppDay.forTime(target).toString())
             val pending=PendingIntent.getBroadcast(context,0,scheduled,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             setReminderAlarm(alarm,target.toInstant().toEpochMilli(),pending)
@@ -670,12 +770,12 @@ object Scheduler {
             val plan=db.fixedCourse(tracker.id)
             if(plan?.remindersEnabled != true) null else {
                 val records=db.courseRecords(tracker.id)
-                var day=if(now.toLocalDate().isBefore(plan.start)) plan.start else now.toLocalDate()
+                var day=if(AppDay.forTime(now).isBefore(plan.start)) plan.start else AppDay.forTime(now)
                 var found:ZonedDateTime?=null
                 while(!day.isAfter(plan.end) && found==null) {
                     val occurrence=plan.eventsOn(day).getOrNull(slot)
                     if(occurrence!=null && records[OccurrenceKey(day,slot)]==null) {
-                        val at=day.atTime(occurrence.time).atZone(now.zone)
+                        val at=AppDay.scheduledAt(day, occurrence.time, now.zone)
                         if(at.isAfter(now)) found=at
                     }
                     day=day.plusDays(1)
@@ -684,7 +784,7 @@ object Scheduler {
             }
         }
         if(target!=null) {
-            val scheduled=intent.putExtra("course_day",target.toLocalDate().toString())
+            val scheduled=intent.putExtra("course_day",AppDay.forTime(target).toString())
             val pending=PendingIntent.getBroadcast(context,0,scheduled,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             setReminderAlarm(alarm,target.toInstant().toEpochMilli(),pending)
@@ -723,11 +823,12 @@ class ReminderReceiver : BroadcastReceiver() {
                         // The user can dismiss any pre-upgrade notification and use the next one.
                     }
                     Scheduler.ACTION_TEST -> ReminderNotifications.postTest(context, scheduled = true)
+                    Scheduler.ACTION_APP_DAY_ROLLOVER -> Scheduler.schedule(context)
                     Scheduler.ACTION_DAILY_SLOT -> {
                         val id=intent.getLongExtra("daily_tracker_id",-1L)
                         val slot=intent.getIntExtra("daily_slot",-1)
                         // The alarm has a stable slot identity; the due date is resolved when it fires.
-                        val day=LocalDate.now()
+                        val day=AppDay.now()
                         if(id>0 && slot in 0..3) {
                             val eligible=Store(context).use { db ->
                                 val t=db.trackers().firstOrNull {it.id==id}
@@ -751,9 +852,9 @@ class ReminderReceiver : BroadcastReceiver() {
                                 val m=db.measureTrackers().firstOrNull{it.id==id}
                                 if(m==null || !m.scheduled || !m.reminder || m.paused ||
                                     id in coveredIndividualMeasureIds(db.groups()) ||
-                                    !m.schedule.dueOn(LocalDate.now()) || time !in m.dailyTimes ||
-                                    time in db.measureCompleted(id,LocalDate.now()))null else
-                                    m to MeasureOccurrence(id,LocalDate.now(),time)
+                                    !m.schedule.dueOn(AppDay.now()) || time !in m.dailyTimes ||
+                                    time in db.measureCompleted(id,AppDay.now()))null else
+                                    m to MeasureOccurrence(id,AppDay.now(),time)
                             }
                             try{if(pair!=null)ReminderNotifications.postMeasure(context,pair.first,pair.second)}
                             finally{Store(context).use{db->db.measureTrackers().firstOrNull{it.id==id}?.let{
@@ -772,7 +873,7 @@ class ReminderReceiver : BroadcastReceiver() {
                                 val event = if(day!=null) plan?.eventsOn(day)?.firstOrNull{it.slot==slot} else null
                                 if(t==null || plan?.remindersEnabled!=true ||
                                     trackerId in coveredIndividualTrackerIds(db.groups()) ||
-                                    day==null || day!=LocalDate.now() || event==null ||
+                                    day==null || day!=AppDay.now() || event==null ||
                                     db.courseRecords(trackerId).containsKey(OccurrenceKey(day,slot))) null
                                 else t to event
                             }
@@ -787,7 +888,7 @@ class ReminderReceiver : BroadcastReceiver() {
                     Scheduler.ACTION_GROUP, Scheduler.ACTION_SLOT -> {
                         val id = intent.getLongExtra("group", -1L)
                         val slotId = intent.getStringExtra("slot") ?: "legacy"
-                        val today = LocalDate.now()
+                        val today = AppDay.now()
                         val (group, slot, missing, total) = Store(context).use { db ->
                             val allGroups = db.groups()
                             val g = allGroups.firstOrNull { it.id == id }
@@ -830,7 +931,7 @@ class ReminderReceiver : BroadcastReceiver() {
                     }
                     else -> {
                         val id = intent.getLongExtra("id", -1L)
-                        val today = LocalDate.now()
+                        val today = AppDay.now()
                         val (tracker, covered, dueAndIncomplete) = Store(context).use { db ->
                             val tracker = db.trackers().firstOrNull { it.id == id }
                             val covered = id in coveredIndividualTrackerIds(db.groups())
@@ -906,7 +1007,7 @@ class GridWidget : android.appwidget.AppWidgetProvider() {
                         val selectedMeasure=measures.firstOrNull { it.uuid==prefs.getString("measure_uuid_$id",null) }
                         val days=prefs.getInt("measure_window_$id",30).coerceIn(1,365)
                         val anchor=runCatching { java.time.LocalDate.parse(prefs.getString("measure_anchor_$id",null)) }
-                            .getOrNull() ?: LocalDate.now()
+                            .getOrNull() ?: AppDay.now()
                         views.setTextViewText(R.id.widget_title,selectedMeasure?.name ?: "No measurement selected")
                         views.setTextViewText(R.id.widget_summary,"${days}d · ending $anchor")
                         if (selectedMeasure!=null) {
@@ -976,7 +1077,7 @@ class GridWidget : android.appwidget.AppWidgetProvider() {
                         val courseRecords = tracker?.let { if (course != null) store.courseRecords(it.id) else emptyMap() } ?: emptyMap()
                         val dailyScores = tracker?.let {if(it.hasMultipleDailyTimes()) store.dailySlotScores(it.id) else emptyMap()} ?: emptyMap()
                         val year = if (prefs.contains("year_selection_$id"))
-                            prefs.getInt("year_selection_$id", LocalDate.now().year)
+                            prefs.getInt("year_selection_$id", AppDay.now().year)
                         else WidgetPeriodRules.yearFor(prefs.getInt("year_offset_$id", 0))
                         if (!prefs.contains("year_selection_$id"))
                             prefs.edit().putInt("year_selection_$id", year).apply()
@@ -1037,7 +1138,7 @@ class GridWidget : android.appwidget.AppWidgetProvider() {
             if (prefs.getString("kind_$widgetId", "tracker")=="measure") {
                 val days=prefs.getInt("measure_window_$widgetId",30).coerceIn(1,365)
                 val anchor=runCatching {LocalDate.parse(prefs.getString("measure_anchor_$widgetId",null))}
-                    .getOrNull() ?: LocalDate.now()
+                    .getOrNull() ?: AppDay.now()
                 val next=anchor.plusDays((days*delta).toLong())
                 if(next.year !in 1900..2200)return
                 prefs.edit().putString("measure_anchor_$widgetId",next.toString()).apply()
@@ -1050,7 +1151,7 @@ class GridWidget : android.appwidget.AppWidgetProvider() {
                     WidgetPeriodRules.monthIndex(next)).apply()
             } else {
                 val selected = if (prefs.contains("year_selection_$widgetId"))
-                    prefs.getInt("year_selection_$widgetId", LocalDate.now().year)
+                    prefs.getInt("year_selection_$widgetId", AppDay.now().year)
                 else WidgetPeriodRules.yearFor(prefs.getInt("year_offset_$widgetId", 0))
                 prefs.edit().putInt("year_selection_$widgetId",
                     WidgetPeriodRules.boundedYear(selected, delta)).apply()

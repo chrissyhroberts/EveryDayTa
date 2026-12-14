@@ -154,7 +154,7 @@ object GroupWidgetArtwork {
                     canvas.drawRoundRect(RectF(x1, top, x2, bottom),
                         min(2.5f, cellW * .22f), min(2.5f, cellW * .22f), paint)
                 }
-                if (date == LocalDate.now()) {
+                if (date == AppDay.now()) {
                     paint.style = Paint.Style.STROKE
                     paint.strokeWidth = max(1f, cellW * .12f)
                     paint.color = TEAL

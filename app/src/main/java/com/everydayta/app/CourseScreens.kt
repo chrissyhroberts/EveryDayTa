@@ -64,7 +64,7 @@ fun CourseEditor(
     var courseName by remember(editorKey) { mutableStateOf(tracker?.name.orEmpty()) }
     val validName = courseName.trim().isNotBlank() && courseName.trim().length <= 200 &&
         TrackerNameRules.isUnique(courseName, existingNames, tracker?.id ?: 0L)
-    var start by remember(editorKey) { mutableStateOf(existing?.start ?: LocalDate.now()) }
+    var start by remember(editorKey) { mutableStateOf(existing?.start ?: AppDay.now()) }
     val stages = remember(editorKey) {
         mutableStateListOf<StageForm>().apply {
             existing?.stages?.forEach { add(StageForm(it.days.toString(), it.doseLabel,
@@ -86,9 +86,11 @@ fun CourseEditor(
 
     Column(Modifier.fillMaxSize().background(DayStyle.canvas)) {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (tracker == null) "New fixed course" else "Course · ${tracker.name}",
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Column(Modifier.weight(1f)) {
+                EveryDayTaHeading()
+                Text(if (tracker == null) "New fixed course" else "Course · ${tracker.name}",
+                    style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            }
             TextButton(onClick = onBack) { Text("Cancel") }
         }
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
@@ -135,7 +137,7 @@ fun CourseEditor(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("Stop course early", Modifier.weight(1f))
                                 TextButton(onClick = {
-                                    val d = stoppedFrom ?: LocalDate.now()
+                                    val d = stoppedFrom ?: AppDay.now()
                                     DatePickerDialog(context, { _, y, m, day ->
                                         stoppedFrom = LocalDate.of(y,m+1,day)
                                     },d.year,d.monthValue-1,d.dayOfMonth).show()
@@ -357,9 +359,9 @@ fun CourseTrackerPage(
     onExport:()->Unit, onShareImage:(Int,Int)->Unit
 ) {
     val editorKey = tracker.uuid
-    var year by remember(editorKey) { mutableIntStateOf(LocalDate.now().year) }
+    var year by remember(editorKey) { mutableIntStateOf(AppDay.now().year) }
     var layout by remember(editorKey) { mutableIntStateOf(2) }
-    var chosen by remember(editorKey) { mutableStateOf(LocalDate.now().coerceIn(plan.start,plan.end)) }
+    var chosen by remember(editorKey) { mutableStateOf(AppDay.now().coerceIn(plan.start,plan.end)) }
     var month by remember(editorKey) { mutableIntStateOf(0) }
     var numbers by remember(editorKey) { mutableStateOf(false) }
     BackHandler(month>0) { month=0 }
@@ -415,7 +417,7 @@ fun CourseTrackerPage(
                             Text("${event.time} · ${event.doseLabel}",fontWeight=FontWeight.SemiBold)
                             Text(rec?.status?.name?.replace('_',' ') ?: "Not recorded",
                                 color=DayStyle.subdued,style=MaterialTheme.typography.bodySmall)
-                            val editable = !tracker.paused && dateEntryAllowed(chosen,LocalDate.now(),tracker.allowPastEntries,false)
+                            val editable = !tracker.paused && dateEntryAllowed(chosen,AppDay.now(),tracker.allowPastEntries,false)
                             if(editable) {
                                 Row(horizontalArrangement=Arrangement.spacedBy(5.dp)) {
                                     listOf(DoseStatus.TAKEN,DoseStatus.NOT_TAKEN,DoseStatus.SKIPPED).forEach{state->

@@ -35,7 +35,8 @@ fun TrackerEditor(
     initialSelectionMode: SelectionMode = SelectionMode.ONE,
     existingNames: List<Pair<Long, String>> = emptyList(),
     onCancel: () -> Unit,
-    onSave: (Tracker) -> Unit
+    onSave: (Tracker) -> Unit,
+    onDelete: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val identity = existing?.uuid
@@ -68,6 +69,7 @@ fun TrackerEditor(
     var expandLabels by remember(identity) { mutableStateOf(false) }
     var palette by remember(identity) { mutableIntStateOf(existing?.palette ?: 0) }
     var reminder by remember(identity) { mutableStateOf(existing?.reminder ?: initialReminder) }
+    var missedReminders by remember(identity) { mutableStateOf(existing?.missedReminders ?: initialReminder) }
     var reminderMessage by remember(identity) { mutableStateOf(existing?.reminderMessage.orEmpty()) }
     var paused by remember(identity) { mutableStateOf(existing?.paused ?: false) }
     var allowPastEntries by remember(identity) { mutableStateOf(existing?.allowPastEntries ?: true) }
@@ -79,6 +81,7 @@ fun TrackerEditor(
     val minute = dailyTimes.first().minute
     var schedule by remember(identity) { mutableStateOf(existing?.schedule ?: RecordingSchedule.DAILY) }
     var attempted by remember(identity) { mutableStateOf(false) }
+    var confirmDelete by remember(identity) { mutableStateOf(false) }
 
     val duplicateName = !TrackerNameRules.isUnique(name, existingNames, existing?.id ?: 0L)
     val problem = trackerFormError(name, labels) ?: if (duplicateName)
@@ -348,6 +351,17 @@ fun TrackerEditor(
                             )
 
                         }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Missed-entry reminders", fontWeight = FontWeight.SemiBold)
+                                Text("After the 03:00 day boundary, remind me when this scheduled tracker has no entry. Turn this off for optional or ad-hoc use.",
+                                    color = DayStyle.subdued, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Switch(
+                                checked = missedReminders,
+                                onCheckedChange = { missedReminders = it }
+                            )
+                        }
                     }
                 }
             }
@@ -409,6 +423,13 @@ fun TrackerEditor(
                 if (attempted && (problem != null || timeError != null || selectionError != null)) {
                     Text(problem ?: timeError ?: selectionError.orEmpty(), color = DayStyle.error, style = MaterialTheme.typography.bodySmall)
                 }
+                if (existing != null && onDelete != null) {
+                    OutlinedButton(
+                        onClick = { confirmDelete = true },
+                        modifier = Modifier.fillMaxWidth().height(50.dp),
+                        shape = RoundedCornerShape(15.dp)
+                    ) { Text("Delete tracker", color = MaterialTheme.colorScheme.error) }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f).height(52.dp),
@@ -427,7 +448,8 @@ fun TrackerEditor(
                                         2 -> ScaleSemantics.DONE_NOT_DONE
                                         else -> ScaleSemantics.CUSTOM
                                     }, dailyTimes = if (dailyTimes.size == 1) emptyList() else dailyTimes.toList(),
-                                    retiredLabelIndices = retiredLabels, itemNames = itemNames.toList(), selectionMode = selectionMode))
+                                    retiredLabelIndices = retiredLabels, itemNames = itemNames.toList(),
+                                    selectionMode = selectionMode, missedReminders = missedReminders))
                             }
                         },
                         modifier = Modifier.weight(1.5f).height(52.dp),
@@ -436,6 +458,22 @@ fun TrackerEditor(
                         fontWeight = FontWeight.Bold) }
                 }
             }
+        }
+        if (confirmDelete && existing != null && onDelete != null) {
+            AlertDialog(
+                onDismissRequest = { confirmDelete = false },
+                title = { Text("Delete ${existing.name} permanently?") },
+                text = {
+                    Text("This deletes the tracker, its recorded entries, course outcomes and history. It also removes the tracker from groups. Export a JSON backup first if you may need this data again.")
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmDelete = false
+                        onDelete()
+                    }) { Text("Delete permanently", color = DayStyle.error) }
+                },
+                dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } }
+            )
         }
     }
 }

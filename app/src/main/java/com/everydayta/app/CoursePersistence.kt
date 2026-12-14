@@ -108,22 +108,28 @@ fun Store.saveFixedCourse(id: Long, plan: FixedCourse) {
 fun Store.recordCourseDose(id: Long, date: LocalDate, slot: Int, status: DoseStatus?) {
     val tracker = trackers().firstOrNull { it.id == id } ?: error("Unknown tracker")
     require(!tracker.paused) { "Resume this tracker to record an entry" }
-    require(dateEntryAllowed(date, LocalDate.now(), tracker.allowPastEntries, false)) {
+    require(dateEntryAllowed(date, AppDay.now(), tracker.allowPastEntries, false)) {
         "Course entries are disabled for this date"
     }
     val plan = fixedCourse(id) ?: error("No fixed course")
     require(plan.eventsOn(date).any { it.slot == slot }) { "No dose scheduled at this position on $date" }
-    if (status == null) {
-        writableDatabase.delete("course_records", "tracker_id=? AND day=? AND slot=?",
-            arrayOf(id.toString(), date.toString(), slot.toString()))
-    } else {
-        val values = ContentValues().apply {
-            put("tracker_id", id); put("day", date.toString()); put("slot", slot)
-            put("status", status.name); put("recorded_at", Instant.now().toString())
+    val db = writableDatabase
+    val owner = !db.inTransaction()
+    if (owner) db.beginTransaction()
+    try {
+        if (status == null) {
+            db.delete("course_records", "tracker_id=? AND day=? AND slot=?",
+                arrayOf(id.toString(), date.toString(), slot.toString()))
+        } else {
+            val values = ContentValues().apply {
+                put("tracker_id", id); put("day", date.toString()); put("slot", slot)
+                put("status", status.name); put("recorded_at", Instant.now().toString())
+            }
+            db.insertWithOnConflict("course_records", null, values,
+                android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE)
         }
-        writableDatabase.insertWithOnConflict("course_records", null, values,
-            android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE)
-    }
+        if (owner) db.setTransactionSuccessful()
+    } finally { if (owner) db.endTransaction() }
 }
 
 internal fun Store.restoreCourse(id: Long, plan: FixedCourse, records: List<Pair<OccurrenceKey, DoseRecord>>) {

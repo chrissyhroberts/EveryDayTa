@@ -2,11 +2,13 @@ package com.everydayta.app
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
+import androidx.compose.material3.Text
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -18,6 +20,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.font.FontWeight
 
 object DayStyle {
     val canvas = Color(0xFFF6F7F3)
@@ -60,6 +63,28 @@ fun EveryDayTaTheme(content: @Composable () -> Unit) {
         LocalDensity provides adjustedDensity
     ) {
         MaterialTheme(colorScheme = dayColors, typography = Typography(), content = content)
+    }
+}
+
+@Composable
+fun EveryDayTaHeading(
+    modifier: Modifier = Modifier,
+    title: String = "EveryDayTa",
+    color: Color = DayStyle.ink
+) {
+    Column(modifier) {
+        Text(
+            title,
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+            color = color,
+            maxLines = 1
+        )
+        Text(
+            "Build ${BuildConfig.VERSION_CODE} · ${BuildConfig.VERSION_NAME}",
+            style = MaterialTheme.typography.labelSmall,
+            color = DayStyle.subdued,
+            maxLines = 1
+        )
     }
 }
 

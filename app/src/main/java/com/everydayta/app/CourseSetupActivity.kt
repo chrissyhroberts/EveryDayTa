@@ -3,7 +3,7 @@ package com.everydayta.app
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,14 +22,14 @@ import kotlinx.coroutines.withContext
  * Returns the newly persisted tracker ID only after a successful database write.
  * Cancelling or invalid input never creates a partial tracker.
  */
-class CourseSetupActivity : ComponentActivity() {
+class CourseSetupActivity : FragmentActivity() {
     companion object {
         const val RESULT_TRACKER_ID = "created_course_tracker_id"
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent {
+        setAppLockedContent {
             EveryDayTaTheme {
                 var busy by remember { mutableStateOf(false) }
                 var error by remember { mutableStateOf<String?>(null) }

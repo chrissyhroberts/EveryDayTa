@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>EveryDayTa participant-code utility</title>
+  <style>
+    :root { color-scheme: light; font-family: Arial, sans-serif; color: #17312f; background: #f6faf8; }
+    body { max-width: 980px; margin: 0 auto; padding: 24px; line-height: 1.45; }
+    h1 { margin: 0 0 6px; font-size: 1.7rem; }
+    h2 { margin-top: 28px; font-size: 1.2rem; }
+    .panel { background: white; border: 1px solid #bfd3cd; border-radius: 12px; padding: 18px; margin-top: 18px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; align-items: end; }
+    label { display: grid; gap: 5px; font-weight: 700; }
+    input, button { font: inherit; border-radius: 8px; padding: 9px 11px; border: 1px solid #8aa7a0; }
+    input:focus, button:focus { outline: 3px solid #b6e3d4; outline-offset: 2px; }
+    button { cursor: pointer; background: #0f766e; color: white; border-color: #0f766e; font-weight: 700; }
+    button.secondary { background: white; color: #0f5f59; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+    .status { min-height: 1.5em; margin-top: 12px; font-weight: 700; }
+    .ok { color: #166534; } .bad { color: #b42318; }
+    table { width: 100%; border-collapse: collapse; margin-top: 14px; }
+    th, td { text-align: left; padding: 8px; border-bottom: 1px solid #d7e4e0; }
+    th { background: #0f766e; color: white; }
+    code { background: #e8f2ef; padding: 2px 5px; border-radius: 4px; }
+    .notice { background: #fff7e6; border-left: 4px solid #c27a00; padding: 10px 12px; }
+    @media print { .no-print { display: none !important; } body { background: white; padding: 0; } .panel { border: 0; padding: 0; } }
+  </style>
+</head>
+<body>
+  <h1>EveryDayTa participant-code utility</h1>
+  <p>Offline MOD97-10 generator and validator. It stores no names, email addresses, credentials or network settings.</p>
+
+  <section class="panel no-print" aria-labelledby="single-title">
+    <h2 id="single-title">Validate a code</h2>
+    <div class="grid">
+      <label for="code">Participant code
+        <input id="code" autocomplete="off" spellcheck="false" placeholder="2601-0000004-02">
+      </label>
+      <label for="study">Expected study prefix (optional)
+        <input id="study" inputmode="numeric" maxlength="4" autocomplete="off" placeholder="2601">
+      </label>
+    </div>
+    <div id="validation" class="status" role="status" aria-live="polite"></div>
+    <div class="actions"><button id="validate">Validate</button></div>
+  </section>
+
+  <section class="panel no-print" aria-labelledby="batch-title">
+    <h2 id="batch-title">Generate a batch</h2>
+    <div class="grid">
+      <label for="batch-study">Study prefix
+        <input id="batch-study" inputmode="numeric" maxlength="4" placeholder="2601">
+      </label>
+      <label for="serial">First serial (7 digits)
+        <input id="serial" inputmode="numeric" maxlength="7" value="0000001">
+      </label>
+      <label for="count">Number of codes
+        <input id="count" type="number" min="1" max="500" value="10">
+      </label>
+    </div>
+    <div class="actions">
+      <button id="generate">Generate</button>
+      <button id="csv" class="secondary">Download CSV</button>
+      <button id="print" class="secondary">Print roster</button>
+    </div>
+    <div id="batch-status" class="status" role="status" aria-live="polite"></div>
+    <div id="roster"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Shared test vectors</h2>
+    <ul>
+      <li><code>26010000042</code> → <code>2601000004202</code></li>
+      <li><code>26011234567</code> → <code>2601123456781</code></li>
+      <li><code>00000000000</code> → <code>0000000000098</code></li>
+      <li><code>99999999999</code> → <code>9999999999986</code></li>
+    </ul>
+    <div class="notice">QR rendering is intentionally not included in this slice. The reviewed, bundled QR encoder required for scannable output must be selected and security-reviewed before it is added.</div>
+  </section>
+
+  <script>
+    "use strict";
+    let roster = [];
+
+    function canonicalize(value) {
+      return String(value || "").replace(/[\t\n\r\f]/g, "").replace(/-/g, "");
+    }
+
+    function remainder(value) {
+      let r = 0;
+      for (const char of value) {
+        if (char < "0" || char > "9") throw new Error("Only ASCII digits are allowed");
+        r = (r * 10 + (char.charCodeAt(0) - 48)) % 97;
+      }
+      return r;
+    }
+
+    function generateCode(base) {
+      if (!/^\d{11}$/.test(base)) throw new Error("The base must contain exactly 11 ASCII digits");
+      const check = 98 - remainder(base + "00");
+      if (check < 2 || check > 98) throw new Error("The computed check digits are outside 02–98");
+      return base + String(check).padStart(2, "0");
+    }
+
+    function validateCode(input, expectedStudy) {
+      const code = canonicalize(input);
+      if (!/^\d{13}$/.test(code)) return { ok: false, message: "Use 13 ASCII digits; ASCII hyphens and whitespace are ignored." };
+      if (code.slice(-2) === "00" || code.slice(-2) === "01") return { ok: false, message: "Check digits 00 and 01 are not canonical." };
+      if (expectedStudy && !/^\d{4}$/.test(expectedStudy)) return { ok: false, message: "Study prefix must be four ASCII digits." };
+      if (expectedStudy && code.slice(0, 4) !== expectedStudy) return { ok: false, message: "Study prefix does not match the expected prefix." };
+      if (remainder(code) !== 1) return { ok: false, message: "Checksum failed." };
+      return { ok: true, canonical: code, formatted: code.slice(0, 4) + "-" + code.slice(4, 11) + "-" + code.slice(11) };
+    }
+
+    function setStatus(element, result) {
+      element.className = "status " + (result.ok ? "ok" : "bad");
+      element.textContent = result.ok ? "Valid: " + result.formatted : result.message;
+    }
+
+    document.getElementById("validate").addEventListener("click", () => {
+      const result = validateCode(document.getElementById("code").value, document.getElementById("study").value.trim());
+      setStatus(document.getElementById("validation"), result);
+    });
+
+    document.getElementById("generate").addEventListener("click", () => {
+      const study = document.getElementById("batch-study").value.trim();
+      const first = document.getElementById("serial").value.trim();
+      const count = Number(document.getElementById("count").value);
+      const status = document.getElementById("batch-status");
+      try {
+        if (!/^\d{4}$/.test(study)) throw new Error("Study prefix must be four ASCII digits");
+        if (!/^\d{7}$/.test(first)) throw new Error("First serial must be seven ASCII digits");
+        if (!Number.isInteger(count) || count < 1 || count > 500) throw new Error("Choose between 1 and 500 codes");
+        const start = Number(first);
+        if (start + count - 1 > 9999999) throw new Error("The requested serial range exceeds seven digits");
+        roster = [];
+        for (let i = 0; i < count; i++) {
+          const serial = String(start + i).padStart(7, "0");
+          const canonical = generateCode(study + serial);
+          const result = validateCode(canonical, study);
+          roster.push({ participant_id: result.canonical, display_code: result.formatted, status: result.ok ? "valid" : "invalid" });
+        }
+        status.className = "status ok";
+        status.textContent = "Generated " + roster.length + " valid codes.";
+        document.getElementById("roster").innerHTML = "<table><thead><tr><th>Participant ID</th><th>Display code</th><th>Status</th></tr></thead><tbody>" + roster.map(row => "<tr><td><code>" + row.participant_id + "</code></td><td>" + row.display_code + "</td><td>" + row.status + "</td></tr>").join("") + "</tbody></table>";
+      } catch (error) {
+        status.className = "status bad";
+        status.textContent = error.message;
+      }
+    });
+
+    document.getElementById("csv").addEventListener("click", () => {
+      if (!roster.length) { document.getElementById("batch-status").textContent = "Generate a batch first."; return; }
+      const csv = ["participant_id,display_code,status", ...roster.map(row => row.participant_id + "," + row.display_code + "," + row.status)].join("\n") + "\n";
+      const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+      const link = document.createElement("a"); link.href = url; link.download = "everydayta-participant-roster.csv"; link.click(); URL.revokeObjectURL(url);
+    });
+
+    document.getElementById("print").addEventListener("click", () => window.print());
+  </script>
+</body>
+</html>

@@ -4,7 +4,7 @@ import android.app.Activity
 import android.appwidget.AppWidgetManager
 import android.content.Intent
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.horizontalScroll
@@ -16,17 +16,29 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
-class WidgetConfigActivity : ComponentActivity() {
+class WidgetConfigActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val widgetId = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID,
             AppWidgetManager.INVALID_APPWIDGET_ID)
         if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID) { finish(); return }
         setResult(Activity.RESULT_CANCELED)
-        val (trackers, groups, measures) = Store(this).use { Triple(it.trackers(), it.groups(), it.measureTrackers()) }
         val prefs = getSharedPreferences("widget_config", MODE_PRIVATE)
-        setContent { EveryDayTaTheme {
+        setAppLockedContent { EveryDayTaTheme {
+            val options by produceState<Triple<List<Tracker>, List<TrackerGroup>, List<MeasureTracker>>?>(initialValue = null) {
+                value = withContext(Dispatchers.IO) {
+                    Store(this@WidgetConfigActivity).use { Triple(it.trackers(), it.groups(), it.measureTrackers()) }
+                }
+            }
+            if (options == null) {
+                CircularProgressIndicator()
+            } else {
+            val (trackers, groups, measures) = options!!
             var kind by remember { mutableStateOf(prefs.getString("kind_$widgetId", "tracker") ?: "tracker") }
             var trackerId by remember { mutableLongStateOf(
                 trackers.firstOrNull { it.uuid == prefs.getString("tracker_uuid_$widgetId", null) }?.id
@@ -40,6 +52,7 @@ class WidgetConfigActivity : ComponentActivity() {
             var measureWindow by remember { mutableIntStateOf(prefs.getInt("measure_window_$widgetId",30)) }
             Column(Modifier.fillMaxSize().padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                EveryDayTaHeading()
                 Text("Configure widget", style = MaterialTheme.typography.headlineSmall)
                 Text("What should this widget display?")
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -142,12 +155,12 @@ class WidgetConfigActivity : ComponentActivity() {
                             .putString("measure_uuid_$widgetId",measureUuid)
                             .putString("measure_chart_$widgetId",measureChart)
                             .putInt("measure_window_$widgetId",measureWindow)
-                            .putString("measure_anchor_$widgetId",java.time.LocalDate.now().toString())
+                            .putString("measure_anchor_$widgetId",AppDay.now().toString())
                             .putInt("month_offset_$widgetId", 0)
                             .putInt("year_offset_$widgetId", 0)
-                            .putInt("year_selection_$widgetId", java.time.LocalDate.now().year)
+                            .putInt("year_selection_$widgetId", AppDay.now().year)
                             .putInt("month_selection_$widgetId",
-                                WidgetPeriodRules.monthIndex(java.time.YearMonth.now()))
+                                WidgetPeriodRules.monthIndex(java.time.YearMonth.from(AppDay.now())))
                             .apply()
                         Thread { GridWidget.refresh(applicationContext) }.start()
                         setResult(Activity.RESULT_OK,
@@ -155,6 +168,7 @@ class WidgetConfigActivity : ComponentActivity() {
                         finish()
                     }, modifier = Modifier.fillMaxWidth().height(48.dp)
                 ) { Text("Add widget") }
+            }
             }
         } }
     }

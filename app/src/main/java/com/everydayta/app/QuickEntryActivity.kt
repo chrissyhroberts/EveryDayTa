@@ -3,7 +3,7 @@ package com.everydayta.app
 import android.app.NotificationManager
 import android.os.Bundle
 import android.content.Intent
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
@@ -27,7 +27,7 @@ import java.time.LocalDate
 /** A short-lived, separate task. Notification → score → next score → Android launcher.
  * It never navigates to the full EveryDayTa UI or adds a screen to its back stack.
  */
-class QuickEntryActivity : ComponentActivity() {
+class QuickEntryActivity : FragmentActivity() {
     private val groupId by lazy { intent.getLongExtra(QuickCheckIn.EXTRA_GROUP, -1L) }
     private val slotId by lazy { intent.getStringExtra(QuickCheckIn.EXTRA_SLOT) }
     private val trackerId by lazy { intent.getLongExtra(QuickCheckIn.EXTRA_TRACKER, -1L) }
@@ -38,7 +38,7 @@ class QuickEntryActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent {
+        setAppLockedContent {
             EveryDayTaTheme {
                 var state by remember { mutableStateOf<QuickEntryState?>(null) }
                 var error by remember { mutableStateOf<String?>(null) }
@@ -73,7 +73,7 @@ class QuickEntryActivity : ComponentActivity() {
                                 startActivity(Intent(this@QuickEntryActivity,MeasureQuickEntryActivity::class.java)
                                     .putExtra(MeasureQuickEntryActivity.GROUP_ID,groupId)
                                     .putExtra(MeasureQuickEntryActivity.SLOT_ID,slotId)
-                                    .putExtra(MeasureQuickEntryActivity.DAY,LocalDate.now().toString())
+                                    .putExtra(MeasureQuickEntryActivity.DAY,AppDay.now().toString())
                                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
                             }
                             finishAndRemoveTask()
@@ -95,8 +95,7 @@ class QuickEntryActivity : ComponentActivity() {
                     ) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically) {
-                            Text("EveryDayTa", style = MaterialTheme.typography.titleMedium,
-                                color = DayStyle.teal, fontWeight = FontWeight.Bold)
+                            EveryDayTaHeading(Modifier.weight(1f), color = DayStyle.teal)
                             TextButton(onClick = { finishAndRemoveTask() }) { Text("Close") }
                         }
                         if (current == null) {
@@ -141,10 +140,19 @@ class QuickEntryActivity : ComponentActivity() {
                                                                         first?.occurrence == courseEvent) {
                                                                         "This scheduled entry has already changed."
                                                                     }
-                                                                    db.recordCourseDose(current.id, courseEvent.date,
-                                                                        courseEvent.slot, result)
-                                                                    QuickCheckIn.updateNotification(this@QuickEntryActivity,
-                                                                        db, groupId, slotId, trackerId)
+                                                                    db.withTransaction {
+                                                                        val before = db.courseRecords(current.id)[OccurrenceKey(
+                                                                            courseEvent.date, courseEvent.slot
+                                                                        )]?.status
+                                                                        db.recordCourseDose(current.id, courseEvent.date,
+                                                                            courseEvent.slot, result)
+                                                                        SyncCoordinator(this@QuickEntryActivity).enqueueCourseDose(
+                                                                            db, current.id, courseEvent.date, courseEvent.slot,
+                                                                            result, changed = before != result
+                                                                        )
+                                                                        QuickCheckIn.updateNotification(this@QuickEntryActivity,
+                                                                            db, groupId, slotId, trackerId)
+                                                                    }
                                                                 }
                                                             }
                                                         }
@@ -209,12 +217,24 @@ class QuickEntryActivity : ComponentActivity() {
                                                                             it.occurrence == null && it.dailySlot == currentItem?.dailySlot } == true) {
                                                                             "This check-in has already changed."
                                                                         }
-                                                                        if (currentItem?.dailySlot != null)
-                                                                            db.recordDailySlot(current.id,LocalDate.now(),currentItem.dailySlot,level)
-                                                                        else db.score(current.id, LocalDate.now(), level)
+                                                                        db.withTransaction {
+                                                                        if (currentItem?.dailySlot != null) {
+                                                                            db.recordDailySlot(current.id,AppDay.now(),currentItem.dailySlot,level)
+                                                                            current.timesOn(AppDay.now()).getOrNull(currentItem.dailySlot)?.let { time ->
+                                                                                SyncCoordinator(this@QuickEntryActivity).enqueueDailyScoreAtTime(
+                                                                                    db, current.id, AppDay.now(), time, level
+                                                                                )
+                                                                            }
+                                                                        } else {
+                                                                            db.score(current.id, AppDay.now(), level)
+                                                                            SyncCoordinator(this@QuickEntryActivity).enqueueDailyScore(
+                                                                                db, current.id, AppDay.now(), level
+                                                                            )
+                                                                        }
                                                                         QuickCheckIn.updateNotification(
                                                                             this@QuickEntryActivity, db, groupId, slotId, trackerId,
                                                                             currentItem?.dailySlot)
+                                                                        }
                                                                         Scheduler.schedule(this@QuickEntryActivity)
                                                                         }
                                                                     }
@@ -274,14 +294,14 @@ object QuickCheckIn {
 
     internal fun current(db: Store, groupId: Long, slotId: String?, trackerId: Long, day: String?, dailySlot: Int? = null): QuickEntryState? {
         // A notification sent yesterday must never be used to record today's score.
-        if (day != LocalDate.now().toString()) return null
+        if (day != AppDay.now().toString()) return null
         val groups = db.groups()
         val trackers = db.trackers()
-        val scores = db.scoresOn(LocalDate.now())
+        val scores = db.scoresOn(AppDay.now())
         if (groupId >= 0) {
             val group = groups.firstOrNull { it.id == groupId } ?: return null
             val slot = group.effectiveReminderSlots().firstOrNull { it.id == slotId } ?: return null
-            val today = LocalDate.now()
+            val today = AppDay.now()
             val due = QuickEntryRules.pending(group, slot, groups, trackers, today, scores)
             val assignedCourses = trackers.filter { it.hasCourse && it.id in slot.trackerIds }
             val plans = assignedCourses.mapNotNull { t -> db.fixedCourse(t.id)?.let { t.id to it } }.toMap()
@@ -301,8 +321,8 @@ object QuickCheckIn {
         if (tracker?.selectionMode == SelectionMode.MULTIPLE) return null
         if (tracker?.hasMultipleDailyTimes()==true) {
             if (!tracker.reminder || tracker.paused || tracker.id in coveredIndividualTrackerIds(groups) ||
-                !tracker.schedule.dueOn(LocalDate.now())) return null
-            val today=LocalDate.now()
+                !tracker.schedule.dueOn(AppDay.now())) return null
+            val today=AppDay.now()
             val records=db.dailySlotScores(trackerId)
             val validSlots = tracker.recordingTimes().indices.filter { slot ->
                 records[OccurrenceKey(today,slot)] == null && (dailySlot==null || slot==dailySlot)
@@ -310,7 +330,7 @@ object QuickCheckIn {
             return QuickEntryState("Daily check-in", emptyList(),
                 validSlots.map { QuickCheckInItem(tracker,dailySlot=it) })
         }
-        val due = QuickEntryRules.pending(null, null, groups, trackers, LocalDate.now(), scores, trackerId)
+        val due = QuickEntryRules.pending(null, null, groups, trackers, AppDay.now(), scores, trackerId)
         return QuickEntryState("Daily check-in", due)
     }
 
@@ -322,7 +342,7 @@ object QuickCheckIn {
             val slot = group.effectiveReminderSlots().firstOrNull { it.id == slotId } ?: return
             val groups = db.groups()
             val trackers = db.trackers()
-            val today = LocalDate.now()
+            val today = AppDay.now()
             val scores = db.scoresOn(today)
             val courseMembers = trackers.filter { it.hasCourse && it.id in slot.trackerIds }
             val plans = courseMembers.mapNotNull { t -> db.fixedCourse(t.id)?.let { t.id to it } }.toMap()
@@ -343,7 +363,7 @@ object QuickCheckIn {
                 groupNotificationTrackerIds(group, slot, groups, trackers, today, emptyMap()).size + allCourses.size + multiAll.size + measuresAll.size)
         } else {
             if (dailySlot == null) manager.cancel(trackerId.toInt())
-            else manager.cancel("daily-slot:$trackerId:${LocalDate.now()}:$dailySlot",0)
+            else manager.cancel("daily-slot:$trackerId:${AppDay.now()}:$dailySlot",0)
         }
         GridWidget.refresh(context)
     }

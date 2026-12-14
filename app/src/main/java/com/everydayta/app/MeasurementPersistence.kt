@@ -97,7 +97,7 @@ fun Store.saveMeasureTracker(def:MeasureTracker):Long {
         // Recorded measurement events never change when their schedule changes.
         if (previous == null || previous.scheduled != def.scheduled || previous.schedule != def.schedule || previous.dailyTimes != def.dailyTimes) {
             val scheduleRow = ContentValues().apply {
-                put("tracker_id",id);put("effective_date",LocalDate.now().toString())
+                put("tracker_id",id);put("effective_date",AppDay.now().toString())
                 put("schedule",def.schedule.encode());put("times",encodeMeasurementTimes(def.dailyTimes))
                 put("enabled",if(def.scheduled)1 else 0)
             }

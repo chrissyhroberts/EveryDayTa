@@ -2,7 +2,7 @@ package com.everydayta.app
 
 import android.app.NotificationManager
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
@@ -20,14 +20,14 @@ import kotlinx.coroutines.withContext
 import java.time.LocalDate
 
 /** Tap course-dose notification → one recorded outcome → close to previous Android surface. */
-class CourseQuickEntryActivity : ComponentActivity() {
+class CourseQuickEntryActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val id = intent.getLongExtra("course_tracker_id", -1L)
         val day = runCatching { LocalDate.parse(intent.getStringExtra("course_day")) }.getOrNull()
         val slot = intent.getIntExtra("course_slot", -1)
         if (id <= 0L || day == null || slot !in 0..3) { finishAndRemoveTask(); return }
-        setContent {
+        setAppLockedContent {
             EveryDayTaTheme {
                 var pending by remember { mutableStateOf<Pair<Tracker, ScheduledOccurrence>?>(null) }
                 var error by remember { mutableStateOf("") }
@@ -40,7 +40,7 @@ class CourseQuickEntryActivity : ComponentActivity() {
                             val plan = db.fixedCourse(id)
                             val event = plan?.eventsOn(day)?.firstOrNull { it.slot == slot }
                             if (t != null && !covered && plan?.remindersEnabled == true &&
-                                day == LocalDate.now() && event != null &&
+                                day == AppDay.now() && event != null &&
                                 db.courseRecords(id)[OccurrenceKey(day,slot)] == null) t to event
                             else null
                         }
@@ -52,8 +52,7 @@ class CourseQuickEntryActivity : ComponentActivity() {
                     Column(Modifier.fillMaxSize().systemBarsPadding().padding(22.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         Row(Modifier.fillMaxWidth()) {
-                            Text("EveryDayTa", Modifier.weight(1f),color=DayStyle.teal,
-                                fontWeight=FontWeight.Bold,style=MaterialTheme.typography.titleMedium)
+                            EveryDayTaHeading(Modifier.weight(1f), color = DayStyle.teal)
                             TextButton(onClick={finishAndRemoveTask()}) { Text("Close") }
                         }
                         val event = pending
@@ -74,7 +73,13 @@ class CourseQuickEntryActivity : ComponentActivity() {
                                                 try {
                                                     withContext(Dispatchers.IO) {
                                                         Store(this@CourseQuickEntryActivity).use { db ->
-                                                            db.recordCourseDose(id, day, slot, outcome)
+                                                            db.withTransaction {
+                                                                val before = db.courseRecords(id)[OccurrenceKey(day, slot)]?.status
+                                                                db.recordCourseDose(id, day, slot, outcome)
+                                                                SyncCoordinator(this@CourseQuickEntryActivity).enqueueCourseDose(
+                                                                    db, id, day, slot, outcome, changed = before != outcome
+                                                                )
+                                                            }
                                                         }
                                                         Scheduler.schedule(this@CourseQuickEntryActivity)
                                                         GridWidget.refresh(this@CourseQuickEntryActivity)

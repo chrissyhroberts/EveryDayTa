@@ -3,6 +3,7 @@ package com.everydayta.app
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZonedDateTime
 
@@ -38,5 +39,13 @@ class ReminderTimeTest {
     @Test fun dstTransitionStillSchedulesFuture() {
         val now = ZonedDateTime.of(2026, 10, 25, 1, 30, 0, 0, zone)
         assertTrue(nextReminder(now, 20, 0).isAfter(now))
+    }
+
+    @Test fun earlyMorningReminderStaysWithThePreviousParticipantDay() {
+        val now = ZonedDateTime.of(2026, 10, 19, 2, 0, 0, 0, zone)
+        val next = nextReminder(now, 2, 30)
+        assertEquals(19, next.dayOfMonth)
+        assertEquals(2, next.hour)
+        assertEquals(LocalDate.of(2026, 10, 18), AppDay.forTime(next))
     }
 }

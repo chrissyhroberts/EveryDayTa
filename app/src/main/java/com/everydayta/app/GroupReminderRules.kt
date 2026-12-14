@@ -97,7 +97,7 @@ fun Store.groupMeasurePending(groupId:Long,slotId:String?):List<Pair<MeasureTrac
     val group=groups.firstOrNull{it.id==groupId}?:return emptyList()
     val slot=group.effectiveReminderSlots().firstOrNull{it.id==slotId}?:return emptyList()
     val measures=measureTrackers()
-    val today=LocalDate.now()
+    val today=AppDay.now()
     val records=slot.measureIds.associateWith{measureCompleted(it,today)}
     val due=groupMeasureEntries(group,slot,groups,measures,records,today)
     return due.mapNotNull{occ->measures.firstOrNull{it.id==occ.measureId}?.let {it to occ} }
