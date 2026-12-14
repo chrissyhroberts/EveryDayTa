@@ -1,100 +1,149 @@
 # EveryDayTa
 
-**Track anything. See the patterns.**
+**A local-first Android tool for everyday self-monitoring and structured longitudinal research.**
 
-EveryDayTa is a local-first Android app for recording a daily score or check-in for the things that matter to you: symptoms, wellbeing, habits, medication routines, activities, or anything else you choose. It is designed for quick entry and for seeing patterns across a month or an entire year.
+EveryDayTa helps people record repeated observations quickly, see patterns over time, and retain control of their data. The same core workflow can support personal tracking—such as wellbeing, symptoms, habits, routines or activities—and research studies that need consistent, time-stamped participant observations.
 
-> **Version:** 1.2.0-beta5 · **Platform:** Android (minimum API 26 / Android 8.0) · **App ID:** `com.everydayta.app`
+The project is designed as a bridge between an accessible participant-facing app and established research-data workflows. It uses stable identifiers, explicit observation schemas, portable exports and an OpenRosa/ODK-compatible synchronisation pathway, while keeping ordinary use local and account-free.
 
-## What you can do
+> **Status:** active beta development · **Platform:** Android (minimum API 26 / Android 8.0) · **Application ID:** `com.everydayta.app`
 
-- **Create unlimited trackers** with a name, colour palette and your choice of scoring scale:
-  - **Done / Not done** — two explicit responses; a missing observation is different from “Not done”.
-  - **Five-point Likert** — Very bad, Bad, Neutral, Good, Very good.
-  - **0–10** — eleven correctly labelled choices, from 0 to 10.
-  - **Custom** — 2–11 configurable levels and labels.
-- **Record multiple named items** for one occurrence, with each selected item retaining its current name across Today, history, calendars, backups and CSV exports. Multi-select trackers use manual entry rather than single-choice notification quick entry.
-- **Check in quickly** from the compact Today screen, or edit permitted dates in a tracker calendar. Delete an accidental score without deleting the tracker.
-- **Visualise each tracker** as a week-aligned year heatmap, continuous year block, or twelve-month wall calendar. Choose whether date numbers are visible.
-- **Use Android home-screen widgets** for individual trackers and for groups of trackers. Individual widgets can move between years; a group widget stacks tracker rows for a month and can move between months. Widget period selections are independent.
-- **Organise trackers into groups.** One group can have one reminder or multiple named reminder slots (for example, AM and PM), each covering a chosen subset of members.
-- **Choose when entries are due:** every day, selected weekdays, every N days, selected dates each month, an ordinal weekday (for example, last Friday), or selected weekdays every N weeks. These schedules are independent of reminder times.
-- **Get only relevant reminders.** Completed or non-due entries do not prompt again. Group membership owns reminders for its trackers—even if a group is paused—so pausing a group does not trigger a burst of individual reminders.
-- **Tap a reminder for focused entry.** A temporary one-question-at-a-time check-in saves each answer and advances to the next item, closing itself when complete. Notifications do not require typing a score into a reply field.
-- **Pause or resume** individual trackers and groups without deleting their settings, associations or history.
-- **Manage trackers** with direct editing from the Trackers screen, duplicate-name protection and bulk deletion with confirmation.
-- **Adjust accessibility settings**, including text size and a colour-vision-friendly palette option. Score labels remain available alongside colours.
-- **Share and retain your data:** share a tracker’s visualisation as a PNG, export observations as CSV, import CSV, or create and restore a complete JSON backup.
+## Why EveryDayTa?
+
+For participants and individual users, EveryDayTa offers a fast, understandable way to record what matters and review it in context. For researchers and institutions, it provides a foundation for repeated-measures and ecological momentary assessment workflows without requiring the participant to interact with a complex research system during everyday use.
+
+The app is intended to support:
+
+- participant-facing daily scores, check-ins, event logs and scheduled measurements;
+- flexible scales, named tracked items and recurrence rules;
+- local-first operation when connectivity is unavailable or undesirable;
+- portable, inspectable data through JSON backups and analysis-oriented CSV exports;
+- stable tracker and record identities suitable for longitudinal reconciliation;
+- privacy-conscious, consent-aware sharing of selected observations; and
+- integration with institutional data workflows through OpenRosa/ODK-compatible structures.
+
+EveryDayTa is not itself a clinical system, electronic health record, medication verifier or replacement for institutional governance, ethics review, data-management planning or validated clinical tooling.
+
+## User-facing capabilities
+
+- **Create flexible trackers** with a name, colour palette and scoring scale:
+  - **Done / Not done**, where an unanswered observation remains distinct from “Not done”;
+  - **Five-point Likert**, from Very bad to Very good;
+  - **0–10**, with correctly labelled values from 0 through 10; and
+  - **Custom**, with 2–11 configurable levels and labels.
+- **Record multiple named items** for one occurrence. Item names remain stable across Today, history, calendars, backups and CSV exports.
+- **Record measurements and events** using scheduled or ad-hoc workflows, including numeric measurements, counters and event loggers.
+- **Check in quickly** from the Today screen, a tracker calendar or a focused notification workflow.
+- **Visualise history** as a week-aligned year heatmap, continuous year block or twelve-month wall calendar.
+- **Use Android home-screen widgets** for individual trackers and groups of trackers.
+- **Organise trackers into groups** with one reminder or multiple named reminder slots, such as AM and PM routines.
+- **Choose recurrence rules** including daily, selected weekdays, every N days, selected dates each month, ordinal weekdays and selected weekdays every N weeks.
+- **Pause and resume** trackers or groups without removing their settings, associations or history.
+- **Use accessibility options**, including adjustable text size, colour-vision-friendly palettes and labels that remain available alongside colours.
+- **Share or retain data** as a PNG visualisation, CSV observation export/import or complete JSON backup/restore.
+
+## Research and data-integration capabilities
+
+EveryDayTa separates the participant experience from the receiving and analysis environment. The app can produce structured records that preserve the context needed for longitudinal analysis, including:
+
+- stable UUIDs for trackers and observations;
+- dates, scheduled times and recorded times;
+- displayed scores, internal level indices and scale type;
+- snapshots of tracker and item names;
+- entry type, including daily score, multi-select, course and measurement records;
+- revision and event metadata for synchronisation workflows; and
+- pseudonymous participant, study, enrolment and installation identifiers where an institution has configured them.
+
+The integration direction is intentionally standards-oriented:
+
+- **OpenRosa/ODK-compatible form structures** can describe the receiving data contract;
+- **ODK Central** is the primary verified target for the current synchronisation preview;
+- **KoboToolbox and other OpenRosa-compatible systems** are considered integration targets where their deployment-specific submission and authentication routes can be verified;
+- data can be exported as CSV for statistical analysis, data review and archival workflows; and
+- queued events are designed to support offline collection followed by controlled dispatch when connectivity is available.
+
+The current development workspace includes a portable receiving XLSForm, an OpenRosa event model, participant-code utilities, synthetic XML fixtures, a data dictionary and a manual integration test plan. These artifacts are intended to make the boundary between the Android app and an institutional receiving system inspectable and testable.
+
+### Current synchronisation status
+
+The current development branch contains a guarded synchronisation preview for ordinary score, multi-select and fixed-course records. It includes restricted ODK Central App User credential handling, device authentication before enabling sharing, immutable OpenRosa event queuing and manual/automatic dispatch controls.
+
+This is **not yet a production synchronisation release**. Before institutional deployment, the project still requires end-to-end provider testing, a reviewed secure-database migration, transactional coupling between local writes and event creation, a production-grade background dispatcher, provider-specific Kobo verification, QR rendering review and institutional security review. Measurement variable-value synchronisation is also outside the current ordinary-record preview.
+
+See [Phase 2 progress](PHASE2_PROGRESS.md), [security notes](PHASE2_SECURITY_NOTES.md), the [data dictionary](PHASE2_DATA_DICTIONARY.md), [reconstruction example](PHASE2_RECONSTRUCTION.md) and [manual test plan](PHASE2_MANUAL_TEST_PLAN.md) before using the integration artifacts with real participant data.
 
 ## Quick start
 
 1. Open EveryDayTa and choose **+ New** to create a tracker.
-2. Select **Done / Not done**, **Likert**, **0–10** or **Custom**, then a palette.
-3. Optionally choose a recording schedule, reminder time, and whether past or future entries can be edited.
-4. Record today's value on **Today** or open the tracker’s year view.
-5. Optionally create a group from **Trackers**, assign its members and configure a reminder or several named reminder slots.
-6. Add widgets from the Android launcher’s widget picker and choose the tracker/group and display layout.
+2. Select a scale, palette and—if needed—a recording schedule and reminder time.
+3. Record today’s value on **Today**, or open the tracker’s calendar to review and edit permitted dates.
+4. Optionally create a group, assign its members and configure one or more reminder slots.
+5. Add a widget from the Android launcher’s widget picker.
 
-**Settings → Reminders & notifications** includes test notifications, including a three-step dummy group check-in (binary → Likert → 0–10). These demo check-ins do not write actual tracker observations.
+For research deployments, configure the receiving form, participant identifiers, consent scope and tracker-sharing permissions only after completing the institution’s required governance and security checks.
 
-## Backups, exports and privacy
+## Data, privacy and portability
 
-EveryDayTa stores tracker records locally on your Android device. Normal usage does not require an account, an internet connection or a server. Android's automatic backup is disabled in the app configuration; **you must export your own backups** if you want to keep your data when changing phones or clearing app storage.
+EveryDayTa stores ordinary tracker records locally on the Android device. Normal personal use does not require an account, internet connection or server. Android automatic backup is disabled in the app configuration; export a backup before changing phones, uninstalling the app or clearing storage.
 
 | Feature | Contains | Important behaviour |
 | --- | --- | --- |
-| **JSON backup** | Trackers, levels, colours, single- and multi-select observations, group membership and tracker/group reminder settings | Full restore **replaces** the existing database after validation and confirmation. Save a separate backup first. |
-| **CSV export** | One row per single score, selected multi-select item or scheduled course occurrence, with tracker UUID, date, displayed score, level index, label and scale type | For analysis and portable records; **not a complete backup** of configuration or empty trackers/groups. |
-| **CSV import** | Observations, with preview and validation | May add or update observations; inspect the preview for conflicts before confirming. |
-| **Share image** | PNG of the selected tracker and visualisation period | Contains the visual information you choose to share; review before sending it. |
+| **JSON backup** | Trackers, levels, colours, observations, measurements, groups and reminder settings | Restore replaces the existing database after validation and confirmation. Save a separate backup first. |
+| **CSV export** | Analysis-oriented observation rows with UUIDs, dates, displayed values, level indices, labels and scale metadata | Portable for analysis and review; not a complete configuration backup. |
+| **CSV import** | Observations with preview and validation | May add or update observations; inspect conflicts before confirming. |
+| **OpenRosa/ODK event pathway** | Structured observation and audit events for configured destinations | Experimental/preview capability; requires provider, security and governance validation before deployment. |
+| **Share image** | PNG of a selected tracker and visualisation period | Review the image before sending it. |
 
-App-wide accessibility preferences are stored locally and are not guaranteed to be included in the JSON backup.
+Credentials used by the synchronisation preview are kept separate from ordinary tracker data and protected with Android Keystore mechanisms. The current main database is not yet an encrypted database, and CSV/backups are plaintext exports unless the user or institution protects them separately.
 
-The current backup format is `everydayta-v12`; import compatibility is maintained for earlier supported EveryDayTa and DayGrid backups. Internal score positions are 1-based, but a 0–10 scale displays and exports **0 through 10**, and the CSV includes the internal `level_index` for an unambiguous round trip. Tracker UUIDs, rather than tracker names, identify CSV import targets, so a renamed tracker can still accept an earlier export.
+## Important safety and interpretation notes
 
-**Important:** The app is a personal record-keeping tool, not a medication administration verifier or a medical device. A logged medication response records what the user selected; it does not independently establish that medication was taken. Android may delay scheduled reminders because of battery and notification restrictions.
+- A recorded response represents what the user selected; it does not independently verify that an event occurred.
+- EveryDayTa is not a medication-administration verifier or medical device.
+- Reminders may be delayed by Android battery, notification and exact-alarm policies.
+- Participant identifiers and exported records must be handled according to the institution’s approved data-management and access-control procedures.
+- Do not use the current synchronisation preview with real participant data until the open security and provider-validation work has been completed and approved.
 
 ## Build from source
 
 ### Requirements
 
-- Android Studio with an Android SDK supporting **compile SDK 35**.
-- Java 17 and compatible Android Gradle Plugin / Kotlin Compose tooling.
-- The repository root should contain the Gradle wrapper (`gradlew`, `gradle/wrapper/`) and a Gradle settings file that includes `:app`.
+- Android Studio with an Android SDK supporting **compile SDK 35**;
+- Java 17; and
+- the Gradle wrapper and Android Gradle Plugin/Kotlin Compose tooling included or resolved by the project.
 
-The `app/` module uses Kotlin, Jetpack Compose, local SQLite, Android `AlarmManager`/notifications and Android widgets. The module’s package and application ID are **`com.everydayta.app`**. When upgrading an existing installation, **keep that ID unchanged** to retain its on-device data.
+The `app/` module uses Kotlin, Jetpack Compose, local SQLite, Android `AlarmManager`, notifications, widgets and optional biometric/device-credential authentication. Keep the application ID **`com.everydayta.app`** unchanged when upgrading an existing installation so on-device data remains associated with the app.
 
-From the Android Studio project root:
+From the repository root:
 
 ```bash
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
 ```
 
-If you have a connected emulator or device, also run:
+With a connected emulator or device:
 
 ```bash
 ./gradlew :app:connectedDebugAndroidTest
 ```
 
-The debug APK is produced at `app/build/outputs/apk/debug/app-debug.apk`. A **publicly distributed APK should be a properly signed release build**, not this debug APK.
+The debug APK is produced at `app/build/outputs/apk/debug/app-debug.apk`. A publicly distributed APK must be a properly signed release build, not a debug APK.
 
-### GitHub release
+## Testing and deployment status
 
-See the [1.2.0-beta5 release notes](RELEASE_NOTES_v1.2.0-beta5.md) and [the release guide](RELEASE_GUIDE_v1.2.0-beta5.md). This release publishes source and verification metadata only. It does not publish an APK because no release signing key is stored in or available to the repository.
-
-## Limitations and testing status
-
-This beta source has undergone iterative review, JVM tests, lint and release-build checks, but it has **not been device-tested in this delivery environment**. Test notification delivery, widget resizing/arrows, backup/restore, multi-select history and CSV import on a real device before distributing it broadly.
+The project includes JVM tests, Android instrumented tests, migration logic, synthetic OpenRosa fixtures and manual integration documentation. Device coverage remains an explicit gate: test notification delivery, widgets, backup/restore, multi-select history, CSV import, participant-code handling and provider submission on representative institutional devices before distribution.
 
 ## Project layout
 
 ```text
-app/src/main/java/com/everydayta/app/  Kotlin app, persistence, reminders and widgets
-app/src/main/res/                      Manifest resources, icons, widget layouts
+app/src/main/java/com/everydayta/app/  Kotlin app, persistence, sync, reminders and widgets
+app/src/main/res/                      Manifest resources, icons and widget layouts
 app/src/test/                          JVM unit tests
 app/src/androidTest/                   Android instrumented tests
+phase2/                                Integration fixtures and participant-code utilities
+outputs/phase2/                        Portable receiving XLSForm and inspection outputs
+docs/                                  Project and research documentation
 ```
 
 ## Licence
 
-No software licence is specified in this release bundle. Add an explicit `LICENSE` file if you want to allow reuse or redistribution by others.
+No software licence is currently specified in this repository. Add an explicit `LICENSE` file before institutional redistribution or inviting external reuse.
